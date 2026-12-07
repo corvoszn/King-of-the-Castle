@@ -23,8 +23,14 @@ public:
 	/** Sign in, create an eight-player lobby, and open the map as a listen server. */
 	void Host();
 
-	/** Sign in, find a hosted lobby, and travel to it. */
-	void Join();
+	/** Stay on this computer's listen server and open the lobby room. */
+	void HostLocal();
+
+	/** Sign in, find a hosted lobby, and travel to it. A code searches for that invite. */
+	void Join(const FString& Code = TEXT(""));
+
+	/** Copy the invite code, or this computer's address when the lobby is local. */
+	void Invite();
 
 	/** EOS finished creating the local device id. */
 	void OnDeviceIdReady();
@@ -54,6 +60,8 @@ private:
 	IOnlineSessionPtr GetSessions() const;
 
 	EPendingAction Pending = EPendingAction::None;
+	FString PendingJoinCode;
+	FString ActiveJoinCode;
 	bool bDelegatesBound = false;
 	bool bLoginInFlight = false;
 	bool bWaitingForDevice = false;

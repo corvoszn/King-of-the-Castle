@@ -1,18 +1,64 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MurderAtMidnightGameMode.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
+#include "MurderAtMidnightPlayerSpawn.h"
 #include "GameFramework/PlayerState.h"
 #include "MurderAtMidnight.h"
-#include "MurderAtMidnightCabinet.h"
-#include "MurderAtMidnightDoor.h"
-#include "MurderAtMidnightWeapon.h"
+#include "MurderAtMidnightCharacter.h"
+#include "MurderAtMidnightInventoryComponent.h"
+#include "MurderAtMidnightInteractableComponent.h"
 #include "MurderAtMidnightHUD.h"
-#include "MurderAtMidnightKey.h"
 #include "MurderAtMidnightPlayerController.h"
 #include "MurderAtMidnightPlayerState.h"
+#include "MurderAtMidnightQuest.h"
+#include "MurderAtMidnightQuestPlacement.h"
+#include "MurderAtMidnightQuestTrophy.h"
+#include "GameFramework/Pawn.h"
 #include "TimerManager.h"
+
+namespace
+{
+	void GatherScenarios(TArray<UMurderAtMidnightScenarioProfile*>& Out)
+	{
+		Out.Reset();
+		FAssetRegistryModule& Module = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+		FARFilter Filter;
+		Filter.ClassPaths.Add(UMurderAtMidnightScenarioProfile::StaticClass()->GetClassPathName());
+		Filter.bRecursiveClasses = true;
+		TArray<FAssetData> Assets;
+		Module.Get().GetAssets(Filter, Assets);
+		for (const FAssetData& Asset : Assets)
+		{
+			UMurderAtMidnightScenarioProfile* Profile = Cast<UMurderAtMidnightScenarioProfile>(Asset.GetAsset());
+			if (Profile && Profile->GrandQuest)
+			{
+				Out.Add(Profile);
+			}
+		}
+	}
+
+	bool PatternMatches(const TArray<int32>& Expected, const TArray<int32>& Pitches)
+	{
+		const int32 Count = Expected.Num();
+		if (Count <= 0 || Pitches.Num() < Count)
+		{
+			return false;
+		}
+
+		const int32 Origin = Pitches[Pitches.Num() - Count];
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			if (Pitches[Pitches.Num() - Count + Index] - Origin != Expected[Index])
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+}
 
 AMurderAtMidnightGameMode::AMurderAtMidnightGameMode()
 {
@@ -27,98 +73,71 @@ void AMurderAtMidnightGameMode::InitGame(const FString& MapName, const FString& 
 	// point at Unreal's empty game state. Set them on the live match before that state is spawned.
 	GameStateClass = AMurderAtMidnightGameState::StaticClass();
 	PlayerStateClass = AMurderAtMidnightPlayerState::StaticClass();
+	HUDClass = AMurderAtMidnightHUD::StaticClass();
 
 	Super::InitGame(MapName, Options, ErrorMessage);
 }
 
-void AMurderAtMidnightGameMode::BeginPlay()
-{
-	Super::BeginPlay();
-
-	if (HasAuthority())
-	{
-		StartPhase(EMurderAtMidnightPhase::Arrival);
-		SpawnTestKeyAndCabinet();
-	}
-}
-
-void AMurderAtMidnightGameMode::SpawnTestKeyAndCabinet()
+AActor* AMurderAtMidnightGameMode::ChoosePlayerStart_Implementation(AController* Player)
 {
 	UWorld* World = GetWorld();
-	if (!World || !HasAuthority())
+	if (!World)
 	{
-		return;
+		return Super::ChoosePlayerStart_Implementation(Player);
 	}
 
-	bool bHasKey = false;
-	bool bHasCabinet = false;
-	bool bHasDoor = false;
-	bool bHasWeapon = false;
-	for (TActorIterator<AMurderAtMidnightKey> KeyIt(World); KeyIt; ++KeyIt)
+	TArray<AMurderAtMidnightPlayerSpawn*> Spawns;
+	for (TActorIterator<AMurderAtMidnightPlayerSpawn> It(World); It; ++It)
 	{
-		bHasKey = true;
-		break;
-	}
-	for (TActorIterator<AMurderAtMidnightCabinet> CabinetIt(World); CabinetIt; ++CabinetIt)
-	{
-		bHasCabinet = true;
-		break;
-	}
-	for (TActorIterator<AMurderAtMidnightDoor> DoorIt(World); DoorIt; ++DoorIt)
-	{
-		bHasDoor = true;
-		break;
-	}
-	for (TActorIterator<AMurderAtMidnightWeapon> WeaponIt(World); WeaponIt; ++WeaponIt)
-	{
-		bHasWeapon = true;
-		break;
+		if (*It)
+		{
+			Spawns.Add(*It);
+		}
 	}
 
-	if (bHasKey && bHasCabinet && bHasDoor && bHasWeapon)
+	Spawns.Sort([](const AMurderAtMidnightPlayerSpawn& A, const AMurderAtMidnightPlayerSpawn& B)
 	{
-		return;
+		return A.GetSlot() < B.GetSlot();
+	});
+
+	if (Spawns.Num() > 0)
+	{
+		UsedSpawns.RemoveAll([](const TWeakObjectPtr<AMurderAtMidnightPlayerSpawn>& Spawn)
+		{
+			return !Spawn.IsValid();
+		});
+
+		for (AMurderAtMidnightPlayerSpawn* Spawn : Spawns)
+		{
+			const bool bUsed = UsedSpawns.ContainsByPredicate([Spawn](const TWeakObjectPtr<AMurderAtMidnightPlayerSpawn>& Used)
+			{
+				return Used.Get() == Spawn;
+			});
+			if (!bUsed)
+			{
+				UsedSpawns.Add(Spawn);
+				UE_LOG(LogMurderAtMidnight, Display, TEXT("%s is using spawn slot %d."), *GetNameSafe(Player), Spawn->GetSlot());
+				return Spawn;
+			}
+		}
+
+		return Spawns[UsedSpawns.Num() % Spawns.Num()];
 	}
 
-	FVector Origin = FVector::ZeroVector;
-	FRotator Facing = FRotator::ZeroRotator;
-	for (TActorIterator<APlayerStart> StartIt(World); StartIt; ++StartIt)
+	if (AActor* DefaultStart = Super::ChoosePlayerStart_Implementation(Player))
 	{
-		Origin = StartIt->GetActorLocation();
-		Facing = StartIt->GetActorRotation();
-		break;
+		return DefaultStart;
 	}
 
-	const FVector Forward = Facing.Vector();
-	const FVector Right = FRotationMatrix(Facing).GetUnitAxis(EAxis::Y);
-	FActorSpawnParameters Params;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-
-	if (!bHasKey)
+	for (TActorIterator<APlayerStart> It(World); It; ++It)
 	{
-		const FVector KeyLocation = Origin + Forward * 280.0f + FVector(0.0f, 0.0f, 36.0f);
-		World->SpawnActor<AMurderAtMidnightKey>(KeyLocation, FRotator::ZeroRotator, Params);
+		if (*It)
+		{
+			return *It;
+		}
 	}
 
-	if (!bHasCabinet)
-	{
-		const FVector CabinetLocation = Origin + Forward * 280.0f + Right * 180.0f + FVector(0.0f, 0.0f, 70.0f);
-		World->SpawnActor<AMurderAtMidnightCabinet>(CabinetLocation, Facing, Params);
-	}
-
-	if (!bHasDoor)
-	{
-		const FVector DoorLocation = Origin + Forward * 280.0f - Right * 180.0f + FVector(0.0f, 0.0f, 100.0f);
-		World->SpawnActor<AMurderAtMidnightDoor>(DoorLocation, Facing, Params);
-	}
-
-	if (!bHasWeapon)
-	{
-		const FVector WeaponLocation = Origin + Forward * 160.0f + Right * 80.0f + FVector(0.0f, 0.0f, 40.0f);
-		World->SpawnActor<AMurderAtMidnightWeapon>(WeaponLocation, FRotator::ZeroRotator, Params);
-	}
-
-	UE_LOG(LogMurderAtMidnight, Log, TEXT("Spawned the test key, cabinet, door, and weapon in front of the player start."));
+	return nullptr;
 }
 
 void AMurderAtMidnightGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -126,6 +145,7 @@ void AMurderAtMidnightGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(PhaseTimer);
+		World->GetTimerManager().ClearTimer(AgendaHintTimer);
 	}
 
 	Super::EndPlay(EndPlayReason);
@@ -185,6 +205,12 @@ void AMurderAtMidnightGameMode::PostLogin(APlayerController* NewPlayer)
 {
 	Super::PostLogin(NewPlayer);
 	AssignPublicName(NewPlayer);
+
+	if (!bEveningStarted)
+	{
+		return;
+	}
+
 	AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(NewPlayer);
 	SendPrivateAgenda(MatchController);
 	TryAssignRoles();
@@ -196,10 +222,664 @@ void AMurderAtMidnightGameMode::PostLogin(APlayerController* NewPlayer)
 	SendPrivateRole(MatchController);
 }
 
+void AMurderAtMidnightGameMode::PublishLobby()
+{
+	if (AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>())
+	{
+		MatchState->ForceNetUpdate();
+	}
+}
+
+FString AMurderAtMidnightGameMode::MakeInviteCode() const
+{
+	const TCHAR* Alphabet = TEXT("ABCDEFGHJKLMNPQRSTUVWXYZ23456789");
+	const int32 AlphabetLength = FCString::Strlen(Alphabet);
+	FString Code;
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		Code.AppendChar(Alphabet[FMath::RandRange(0, AlphabetLength - 1)]);
+	}
+	return Code;
+}
+
+FString AMurderAtMidnightGameMode::TakeUsername(const TArray<FMurderAtMidnightLobbyMember>& Members, const FString& RequestedName, FString& OutMessage) const
+{
+	const TCHAR* Pool[] = {
+		TEXT("Ash"), TEXT("Blake"), TEXT("Casey"), TEXT("Drew"),
+		TEXT("Ellis"), TEXT("Frankie"), TEXT("Gray"), TEXT("Harper")
+	};
+
+	auto Taken = [&Members](const FString& Name)
+	{
+		for (const FMurderAtMidnightLobbyMember& Member : Members)
+		{
+			if (Member.DisplayName.Equals(Name, ESearchCase::IgnoreCase))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	const FString Trimmed = RequestedName.TrimStartAndEnd();
+	if (!Trimmed.IsEmpty())
+	{
+		if (Taken(Trimmed))
+		{
+			OutMessage = TEXT("That username is already in the lobby.");
+			return FString();
+		}
+		return Trimmed;
+	}
+
+	TArray<FString> Free;
+	for (const TCHAR* Name : Pool)
+	{
+		if (!Taken(Name))
+		{
+			Free.Add(Name);
+		}
+	}
+	if (Free.Num() == 0)
+	{
+		OutMessage = TEXT("The lobby is full.");
+		return FString();
+	}
+	return Free[FMath::RandRange(0, Free.Num() - 1)];
+}
+
+void AMurderAtMidnightGameMode::ApplyMember(APlayerController* Who, const FMurderAtMidnightLobbyMember& Member)
+{
+	AMurderAtMidnightPlayerState* State = Who ? Who->GetPlayerState<AMurderAtMidnightPlayerState>() : nullptr;
+	if (!State)
+	{
+		return;
+	}
+
+	State->SetLobbyMemberId(Member.MemberId);
+	State->SetLobbyHost(Member.bHost);
+	State->SetPlayerName(Member.DisplayName);
+}
+
+void AMurderAtMidnightGameMode::ClearMember(APlayerController* Who)
+{
+	AMurderAtMidnightPlayerState* State = Who ? Who->GetPlayerState<AMurderAtMidnightPlayerState>() : nullptr;
+	if (!State)
+	{
+		return;
+	}
+
+	State->SetLobbyMemberId(FString());
+	State->SetLobbyHost(false);
+}
+
+AMurderAtMidnightPlayerState* AMurderAtMidnightGameMode::FindMemberState(const FString& MemberId) const
+{
+	TArray<AMurderAtMidnightPlayerController*> Players;
+	GatherPlayers(Players);
+	for (AMurderAtMidnightPlayerController* Player : Players)
+	{
+		AMurderAtMidnightPlayerState* State = Player ? Player->GetPlayerState<AMurderAtMidnightPlayerState>() : nullptr;
+		if (State && State->LobbyMemberId == MemberId)
+		{
+			return State;
+		}
+	}
+	return nullptr;
+}
+
+bool AMurderAtMidnightGameMode::IsLobbyHost(const APlayerController* Who) const
+{
+	const AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	const AMurderAtMidnightPlayerState* State = Who ? Who->GetPlayerState<AMurderAtMidnightPlayerState>() : nullptr;
+	if (!MatchState || !State || State->LobbyMemberId.IsEmpty())
+	{
+		return false;
+	}
+
+	for (const FMurderAtMidnightLobbyMember& Member : MatchState->LobbyMembers)
+	{
+		if (Member.MemberId == State->LobbyMemberId && Member.bHost)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void AMurderAtMidnightGameMode::TellLobby(bool bInLobby, const FString& Message)
+{
+	TArray<AMurderAtMidnightPlayerController*> Players;
+	GatherPlayers(Players);
+	for (AMurderAtMidnightPlayerController* Player : Players)
+	{
+		if (Player)
+		{
+			Player->ClientLobbyResult(bInLobby, Message);
+		}
+	}
+}
+
+void AMurderAtMidnightGameMode::AssignSessionCharacters()
+{
+	AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	if (!HasAuthority() || !MatchState)
+	{
+		return;
+	}
+
+	TArray<FName> Pool = {
+		TEXT("Ada"), TEXT("Basil"), TEXT("Clara"), TEXT("Dorian"),
+		TEXT("Esme"), TEXT("Felix"), TEXT("Greta"), TEXT("Hugo")
+	};
+	for (int32 Index = Pool.Num() - 1; Index > 0; --Index)
+	{
+		Pool.Swap(Index, FMath::RandRange(0, Index));
+	}
+
+	TArray<FMurderAtMidnightLobbyMember> Members = MatchState->LobbyMembers;
+	int32 Next = 0;
+	for (FMurderAtMidnightLobbyMember& Member : Members)
+	{
+		if (Member.bSimulated || Next >= Pool.Num())
+		{
+			continue;
+		}
+
+		Member.CharacterId = Pool[Next++];
+		if (AMurderAtMidnightPlayerState* State = FindMemberState(Member.MemberId))
+		{
+			State->SetCharacterId(Member.CharacterId);
+		}
+	}
+
+	MatchState->LobbyMembers = Members;
+	PublishLobby();
+}
+
+bool AMurderAtMidnightGameMode::HostLobby(AMurderAtMidnightPlayerController* Who, const FString& MemberId, const FString& RequestedName, FString& OutMessage)
+{
+	AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	if (!HasAuthority() || !MatchState || !Who || MemberId.IsEmpty())
+	{
+		OutMessage = TEXT("The server refused that.");
+		return false;
+	}
+	if (bEveningStarted)
+	{
+		OutMessage = TEXT("The evening has already started.");
+		return false;
+	}
+	if (MatchState->bLobbyOpen)
+	{
+		for (const FMurderAtMidnightLobbyMember& Member : MatchState->LobbyMembers)
+		{
+			if (Member.MemberId == MemberId)
+			{
+				OutMessage = TEXT("You are already in the lobby.");
+				return true;
+			}
+		}
+		OutMessage = TEXT("A lobby is already open. Join it with the invite code.");
+		return false;
+	}
+
+	FString NameError;
+	const FString Username = TakeUsername(MatchState->LobbyMembers, RequestedName, NameError);
+	if (Username.IsEmpty())
+	{
+		OutMessage = NameError;
+		return false;
+	}
+
+	FMurderAtMidnightLobbyMember Host;
+	Host.MemberId = MemberId;
+	Host.DisplayName = Username;
+	Host.bHost = true;
+	MatchState->LobbyMembers = { Host };
+	MatchState->LobbyCode = MakeInviteCode();
+	MatchState->bLobbyOpen = true;
+	ApplyMember(Who, Host);
+	PublishLobby();
+	OutMessage = FString::Printf(TEXT("Lobby open. Invite code %s."), *MatchState->LobbyCode);
+	return true;
+}
+
+bool AMurderAtMidnightGameMode::JoinLobby(AMurderAtMidnightPlayerController* Who, const FString& MemberId, const FString& Code, const FString& RequestedName, FString& OutMessage)
+{
+	AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	const FString Entered = Code.TrimStartAndEnd();
+	if (!HasAuthority() || !MatchState || !Who || MemberId.IsEmpty())
+	{
+		OutMessage = TEXT("The server refused that.");
+		return false;
+	}
+	if (bEveningStarted)
+	{
+		OutMessage = TEXT("The evening has already started.");
+		return false;
+	}
+	if (!MatchState->bLobbyOpen || Entered.IsEmpty() || !Entered.Equals(MatchState->LobbyCode, ESearchCase::IgnoreCase))
+	{
+		OutMessage = TEXT("That invite code does not match a lobby.");
+		return false;
+	}
+
+	for (const FMurderAtMidnightLobbyMember& Member : MatchState->LobbyMembers)
+	{
+		if (Member.MemberId == MemberId)
+		{
+			OutMessage = TEXT("You are already in the lobby.");
+			return true;
+		}
+	}
+	if (MatchState->LobbyMembers.Num() >= MaxPlayers)
+	{
+		OutMessage = TEXT("The lobby is full.");
+		return false;
+	}
+
+	FString NameError;
+	const FString Username = TakeUsername(MatchState->LobbyMembers, RequestedName, NameError);
+	if (Username.IsEmpty())
+	{
+		OutMessage = NameError;
+		return false;
+	}
+
+	FMurderAtMidnightLobbyMember Joiner;
+	Joiner.MemberId = MemberId;
+	Joiner.DisplayName = Username;
+	TArray<FMurderAtMidnightLobbyMember> Members = MatchState->LobbyMembers;
+	Members.Add(Joiner);
+	MatchState->LobbyMembers = Members;
+	ApplyMember(Who, Joiner);
+	PublishLobby();
+	OutMessage = FString::Printf(TEXT("Joined %s."), *Username);
+	return true;
+}
+
+void AMurderAtMidnightGameMode::LeaveLobby(AMurderAtMidnightPlayerController* Who, const FString& MemberId, FString& OutMessage)
+{
+	AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	if (!HasAuthority() || !MatchState || MemberId.IsEmpty() || !MatchState->bLobbyOpen)
+	{
+		OutMessage = TEXT("There is no lobby to leave.");
+		return;
+	}
+
+	bool bWasHost = false;
+	TArray<FMurderAtMidnightLobbyMember> Members;
+	for (const FMurderAtMidnightLobbyMember& Member : MatchState->LobbyMembers)
+	{
+		if (Member.MemberId == MemberId)
+		{
+			bWasHost = Member.bHost;
+			continue;
+		}
+		Members.Add(Member);
+	}
+
+	ClearMember(Who);
+	if (bWasHost)
+	{
+		for (const FMurderAtMidnightLobbyMember& Member : MatchState->LobbyMembers)
+		{
+			if (Member.bSimulated)
+			{
+				DespawnTestPlayer(Member.MemberId);
+			}
+		}
+		MatchState->LobbyMembers.Empty();
+		MatchState->LobbyCode.Empty();
+		MatchState->bLobbyOpen = false;
+		TArray<AMurderAtMidnightPlayerController*> Players;
+		GatherPlayers(Players);
+		for (AMurderAtMidnightPlayerController* Player : Players)
+		{
+			ClearMember(Player);
+		}
+		PublishLobby();
+		TellLobby(false, TEXT("The host left the lobby."));
+		return;
+	}
+
+	MatchState->LobbyMembers = Members;
+	PublishLobby();
+	OutMessage = TEXT("You left the lobby.");
+}
+
+bool AMurderAtMidnightGameMode::SimulateJoin(AMurderAtMidnightPlayerController* Who, FString& OutMessage)
+{
+	AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	if (!HasAuthority() || !MatchState || !MatchState->bLobbyOpen)
+	{
+		OutMessage = TEXT("Open a lobby first.");
+		return false;
+	}
+	if (!IsLobbyHost(Who))
+	{
+		OutMessage = TEXT("Only the host can add a test player.");
+		return false;
+	}
+	if (MatchState->LobbyMembers.Num() >= MaxPlayers)
+	{
+		OutMessage = TEXT("The lobby is full.");
+		return false;
+	}
+
+	FString NameError;
+	const FString Username = TakeUsername(MatchState->LobbyMembers, FString(), NameError);
+	if (Username.IsEmpty())
+	{
+		OutMessage = NameError;
+		return false;
+	}
+
+	FMurderAtMidnightLobbyMember Test;
+	Test.MemberId = FString::Printf(TEXT("sim-%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	Test.DisplayName = Username;
+	Test.bSimulated = true;
+	TArray<FMurderAtMidnightLobbyMember> Members = MatchState->LobbyMembers;
+	Members.Add(Test);
+	MatchState->LobbyMembers = Members;
+	PublishLobby();
+	OutMessage = FString::Printf(TEXT("%s joined."), *Username);
+	return true;
+}
+
+bool AMurderAtMidnightGameMode::SimulateLeave(AMurderAtMidnightPlayerController* Who, FString& OutMessage)
+{
+	AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	if (!HasAuthority() || !MatchState || !MatchState->bLobbyOpen)
+	{
+		OutMessage = TEXT("Open a lobby first.");
+		return false;
+	}
+	if (!IsLobbyHost(Who))
+	{
+		OutMessage = TEXT("Only the host can remove a test player.");
+		return false;
+	}
+
+	TArray<FMurderAtMidnightLobbyMember> Members = MatchState->LobbyMembers;
+	int32 RemoveAt = INDEX_NONE;
+	for (int32 Index = Members.Num() - 1; Index >= 0; --Index)
+	{
+		if (Members[Index].bSimulated)
+		{
+			RemoveAt = Index;
+			break;
+		}
+	}
+	if (RemoveAt == INDEX_NONE)
+	{
+		OutMessage = TEXT("No test player to remove.");
+		return false;
+	}
+
+	const FString Username = Members[RemoveAt].DisplayName;
+	const FString MemberId = Members[RemoveAt].MemberId;
+	DespawnTestPlayer(MemberId);
+	Members.RemoveAt(RemoveAt);
+	MatchState->LobbyMembers = Members;
+	PublishLobby();
+	OutMessage = FString::Printf(TEXT("%s left."), *Username);
+	return true;
+}
+
+AMurderAtMidnightPlayerSpawn* AMurderAtMidnightGameMode::FindSpawnBySlot(int32 SlotNumber) const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	for (TActorIterator<AMurderAtMidnightPlayerSpawn> It(World); It; ++It)
+	{
+		if (*It && It->GetSlot() == SlotNumber)
+		{
+			return *It;
+		}
+	}
+	return nullptr;
+}
+
+void AMurderAtMidnightGameMode::ClaimSpawn(AMurderAtMidnightPlayerSpawn* Spawn)
+{
+	if (!Spawn)
+	{
+		return;
+	}
+
+	const bool bUsed = UsedSpawns.ContainsByPredicate([Spawn](const TWeakObjectPtr<AMurderAtMidnightPlayerSpawn>& Used)
+	{
+		return Used.Get() == Spawn;
+	});
+	if (!bUsed)
+	{
+		UsedSpawns.Add(Spawn);
+	}
+}
+
+void AMurderAtMidnightGameMode::ReleaseSpawn(AMurderAtMidnightPlayerSpawn* Spawn)
+{
+	if (!Spawn)
+	{
+		return;
+	}
+
+	UsedSpawns.RemoveAll([Spawn](const TWeakObjectPtr<AMurderAtMidnightPlayerSpawn>& Used)
+	{
+		return Used.Get() == Spawn;
+	});
+}
+
+void AMurderAtMidnightGameMode::DespawnTestPlayer(const FString& MemberId)
+{
+	if (TWeakObjectPtr<APawn>* Found = TestPawns.Find(MemberId))
+	{
+		if (APawn* Body = Found->Get())
+		{
+			if (AController* Controller = Body->GetController())
+			{
+				Controller->Destroy();
+			}
+			if (IsValid(Body))
+			{
+				Body->Destroy();
+			}
+		}
+	}
+	TestPawns.Remove(MemberId);
+
+	if (TWeakObjectPtr<AMurderAtMidnightPlayerSpawn>* FoundSpawn = TestSpawns.Find(MemberId))
+	{
+		ReleaseSpawn(FoundSpawn->Get());
+	}
+	TestSpawns.Remove(MemberId);
+}
+
+void AMurderAtMidnightGameMode::SpawnLobbyTestPlayers()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	const AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	if (!World || !MatchState)
+	{
+		return;
+	}
+	UClass* PawnClass = DefaultPawnClass;
+	if (!PawnClass)
+	{
+		TArray<AMurderAtMidnightPlayerController*> Players;
+		GatherPlayers(Players);
+		for (AMurderAtMidnightPlayerController* Player : Players)
+		{
+			if (Player && Player->GetPawn())
+			{
+				PawnClass = Player->GetPawn()->GetClass();
+				break;
+			}
+		}
+	}
+	if (!PawnClass)
+	{
+		UE_LOG(LogMurderAtMidnight, Warning, TEXT("No pawn class is set, so test players were not spawned."));
+		return;
+	}
+
+	const TArray<FMurderAtMidnightLobbyMember>& Members = MatchState->LobbyMembers;
+	for (int32 Index = 0; Index < Members.Num(); ++Index)
+	{
+		const FMurderAtMidnightLobbyMember& Member = Members[Index];
+		if (!Member.bSimulated || TestPawns.Contains(Member.MemberId))
+		{
+			continue;
+		}
+
+		const int32 SlotNumber = Index + 1;
+		AMurderAtMidnightPlayerSpawn* Marker = FindSpawnBySlot(SlotNumber);
+		if (!Marker)
+		{
+			UE_LOG(LogMurderAtMidnight, Warning, TEXT("%s has no Player Spawn for slot %d."), *Member.DisplayName, SlotNumber);
+			continue;
+		}
+
+		const bool bUsed = UsedSpawns.ContainsByPredicate([Marker](const TWeakObjectPtr<AMurderAtMidnightPlayerSpawn>& Used)
+		{
+			return Used.Get() == Marker;
+		});
+		if (bUsed)
+		{
+			UE_LOG(LogMurderAtMidnight, Warning, TEXT("Spawn slot %d is already taken, so %s was not placed."), SlotNumber, *Member.DisplayName);
+			continue;
+		}
+
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+		APawn* Body = World->SpawnActor<APawn>(PawnClass, Marker->GetActorLocation(), Marker->GetActorRotation(), Params);
+		if (!Body)
+		{
+			UE_LOG(LogMurderAtMidnight, Warning, TEXT("Could not spawn %s on slot %d."), *Member.DisplayName, SlotNumber);
+			continue;
+		}
+
+		UClass* ControllerClass = nullptr;
+		if (PlayerControllerClass && !PlayerControllerClass->HasAnyClassFlags(CLASS_Abstract))
+		{
+			ControllerClass = PlayerControllerClass;
+		}
+		else
+		{
+			TArray<AMurderAtMidnightPlayerController*> Players;
+			GatherPlayers(Players);
+			for (AMurderAtMidnightPlayerController* Player : Players)
+			{
+				if (Player)
+				{
+					ControllerClass = Player->GetClass();
+					break;
+				}
+			}
+		}
+
+		AMurderAtMidnightPlayerController* Controller = ControllerClass
+			? World->SpawnActor<AMurderAtMidnightPlayerController>(ControllerClass, Marker->GetActorLocation(), Marker->GetActorRotation(), Params)
+			: nullptr;
+		if (Controller)
+		{
+			if (AMurderAtMidnightPlayerState* State = Controller->GetPlayerState<AMurderAtMidnightPlayerState>())
+			{
+				State->SetPlayerName(Member.DisplayName);
+				State->SetLobbyMemberId(Member.MemberId);
+			}
+			Controller->Possess(Body);
+			Body->SetActorLocationAndRotation(Marker->GetActorLocation(), Marker->GetActorRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+
+		ClaimSpawn(Marker);
+		TestPawns.Add(Member.MemberId, Body);
+		TestSpawns.Add(Member.MemberId, Marker);
+		UE_LOG(LogMurderAtMidnight, Display, TEXT("%s is using spawn slot %d."), *Member.DisplayName, SlotNumber);
+	}
+}
+
+bool AMurderAtMidnightGameMode::StartEvening(AMurderAtMidnightPlayerController* Who, FString& OutMessage, bool bTestSkip)
+{
+	if (!HasAuthority())
+	{
+		return false;
+	}
+
+	if (bEveningStarted)
+	{
+		OutMessage = TEXT("The evening has already started.");
+		return false;
+	}
+
+	if (!bTestSkip)
+	{
+		const AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+		if (!MatchState || !MatchState->bLobbyOpen)
+		{
+			OutMessage = TEXT("Open a lobby first.");
+			return false;
+		}
+		if (!IsLobbyHost(Who))
+		{
+			OutMessage = TEXT("Only the host can start the game.");
+			return false;
+		}
+	}
+
+	SpawnLobbyTestPlayers();
+	AssignSessionCharacters();
+	bEveningStarted = true;
+	StartPhase(EMurderAtMidnightPhase::Arrival);
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().SetTimer(
+			AgendaHintTimer,
+			this,
+			&AMurderAtMidnightGameMode::CheckAgendaHints,
+			1.0f,
+			true);
+	}
+	TryAssignRoles();
+	OutMessage = TEXT("The evening has started.");
+	TellPlayers(OutMessage);
+	if (const AMurderAtMidnightGameState* StartedState = GetGameState<AMurderAtMidnightGameState>())
+	{
+		for (const FMurderAtMidnightLobbyMember& Member : StartedState->LobbyMembers)
+		{
+			if (Member.bSimulated || Member.CharacterId.IsNone())
+			{
+				continue;
+			}
+
+			const AMurderAtMidnightPlayerState* MemberState = FindMemberState(Member.MemberId);
+			AMurderAtMidnightPlayerController* MemberOwner = MemberState
+				? Cast<AMurderAtMidnightPlayerController>(MemberState->GetOwner())
+				: nullptr;
+			if (MemberOwner)
+			{
+				MemberOwner->ClientInteractMessage(FString::Printf(TEXT("The evening has started. You are %s."), *Member.CharacterId.ToString()));
+			}
+		}
+	}
+	return true;
+}
+
 void AMurderAtMidnightGameMode::AssignPublicName(APlayerController* Controller)
 {
-	APlayerState* State = Controller ? Controller->GetPlayerState<APlayerState>() : nullptr;
-	if (!State || State->GetPlayerName().StartsWith(TEXT("Guest ")))
+	AMurderAtMidnightPlayerState* State = Controller ? Controller->GetPlayerState<AMurderAtMidnightPlayerState>() : nullptr;
+	if (!State || !State->LobbyMemberId.IsEmpty() || !State->CharacterId.IsNone() || State->GetPlayerName().StartsWith(TEXT("Guest ")))
 	{
 		return;
 	}
@@ -247,18 +927,57 @@ void AMurderAtMidnightGameMode::TryAssignRoles()
 		return;
 	}
 
+	if (!TestAgendaRowId.IsNone() && !FindScenario(TestAgendaRowId))
+	{
+		UE_LOG(LogMurderAtMidnight, Warning, TEXT("Test scenario %s was not found. The evening will choose one."), *TestAgendaRowId.ToString());
+		TestAgendaRowId = NAME_None;
+		TestAgendaPlayer = nullptr;
+	}
+
+	AMurderAtMidnightPlayerController* Pinned = ResolveTestAgendaPlayer(Players);
+	if (Pinned)
+	{
+		Players.Remove(Pinned);
+	}
+	else if (!TestAgendaRowId.IsNone())
+	{
+		UE_LOG(LogMurderAtMidnight, Warning, TEXT("Test agenda %s is set, but no player is pinned. The evening will shuffle."), *TestAgendaRowId.ToString());
+	}
+
 	for (int32 Index = Players.Num() - 1; Index > 0; --Index)
 	{
 		const int32 SwapIndex = FMath::RandRange(0, Index);
 		Players.Swap(Index, SwapIndex);
 	}
 
+	if (Players.Num() == 0)
+	{
+		return;
+	}
+
 	Killer = Players[0];
+	TArray<AMurderAtMidnightPlayerController*> Candidates;
+	for (int32 Index = 1; Index < Players.Num(); ++Index)
+	{
+		Candidates.Add(Players[Index]);
+	}
+	if (Pinned)
+	{
+		Candidates.Add(Pinned);
+		Players.Add(Pinned);
+	}
+
+	for (int32 Index = Candidates.Num() - 1; Index > 0; --Index)
+	{
+		const int32 SwapIndex = FMath::RandRange(0, Index);
+		Candidates.Swap(Index, SwapIndex);
+	}
+
 	Targets.Reset();
 	const int32 TargetCount = TargetCountForLobby(Players.Num());
-	for (int32 Index = 1; Index <= TargetCount; ++Index)
+	for (int32 Index = 0; Index < TargetCount && Index < Candidates.Num(); ++Index)
 	{
-		Targets.Add(Players[Index]);
+		Targets.Add(Candidates[Index]);
 	}
 
 	AssignAgendas();
@@ -392,43 +1111,416 @@ bool AMurderAtMidnightGameMode::TryMurder(AMurderAtMidnightPlayerController* Att
 	return true;
 }
 
-TArray<FMurderAtMidnightAgendaRow> AMurderAtMidnightGameMode::CollectAgendaRows() const
+void AMurderAtMidnightGameMode::FillQuest(FMurderAtMidnightQuestRuntime& Quest, const UMurderAtMidnightQuestDefinition* Definition, const FText& Reward, EMurderAtMidnightPhase AvailableAt, bool bAvailable) const
 {
-	TArray<FMurderAtMidnightAgendaRow> Rows;
-	if (AgendaTable)
+	Quest = FMurderAtMidnightQuestRuntime();
+	if (!Definition)
 	{
-		TArray<FMurderAtMidnightAgendaRow*> Found;
-		AgendaTable->GetAllRows(TEXT("Agendas"), Found);
-		for (const FMurderAtMidnightAgendaRow* Row : Found)
+		return;
+	}
+
+	Quest.Title = Definition->Title.ToString();
+	Quest.Body = Definition->Body.ToString();
+	Quest.Reward = Reward.ToString();
+	Quest.Hint = Definition->Hint.ToString();
+	Quest.Policy = Definition->Policy;
+	Quest.AvailableAt = AvailableAt;
+	Quest.bAvailable = bAvailable;
+	Quest.HintDelaySeconds = Definition->HintDelaySeconds > 0.0f ? Definition->HintDelaySeconds : AgendaHintDelaySeconds;
+	Quest.StartedAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	for (const FMurderAtMidnightAgendaCondition& Condition : Definition->Conditions)
+	{
+		if (IsValidCondition(Condition))
 		{
-			if (Row && !Row->AgendaText.IsEmpty())
-			{
-				Rows.Add(*Row);
-			}
+			Quest.Conditions.Add(Condition);
+		}
+	}
+	Quest.ConditionMet.Init(0, Quest.Conditions.Num());
+}
+
+FString AMurderAtMidnightGameMode::ComposeAgendaText(const FMurderAtMidnightAssignedAgenda& Assigned) const
+{
+	FString Text = Assigned.Grand.Title;
+	if (!Assigned.Grand.Body.IsEmpty())
+	{
+		Text += TEXT("\n");
+		Text += Assigned.Grand.Body;
+	}
+
+	for (const FMurderAtMidnightQuestRuntime& Clue : Assigned.Clues)
+	{
+		if (!Clue.bAvailable || Clue.Title.IsEmpty())
+		{
+			continue;
+		}
+
+		Text += TEXT("\n\n");
+		Text += Clue.Title;
+		if (!Clue.Body.IsEmpty())
+		{
+			Text += TEXT("\n");
+			Text += Clue.Body;
+		}
+		if (Clue.bComplete && !Clue.Reward.IsEmpty())
+		{
+			Text += TEXT("\n");
+			Text += Clue.Reward;
 		}
 	}
 
-	if (Rows.Num() == 0)
+	return Text;
+}
+
+FString AMurderAtMidnightGameMode::ComposeAgendaHint(const FMurderAtMidnightAssignedAgenda& Assigned) const
+{
+	FString Hint;
+	auto Append = [&Hint](const FMurderAtMidnightQuestRuntime& Quest)
 	{
-		FMurderAtMidnightAgendaRow Cabinet;
-		Cabinet.AgendaText = FText::FromString(TEXT("Find the key to unlock the cabinet, then re-lock the cabinet"));
-		Cabinet.Completion = EMurderAtMidnightAgendaCheck::CabinetUnlockThenLock;
-		Rows.Add(Cabinet);
+		if (!Quest.bAvailable || Quest.bComplete || !Quest.bHintSent || Quest.Hint.IsEmpty())
+		{
+			return;
+		}
+		if (!Hint.IsEmpty())
+		{
+			Hint += TEXT("\n");
+		}
+		Hint += Quest.Hint;
+	};
+
+	Append(Assigned.Grand);
+	for (const FMurderAtMidnightQuestRuntime& Clue : Assigned.Clues)
+	{
+		Append(Clue);
+	}
+	return Hint;
+}
+
+bool AMurderAtMidnightGameMode::PhaseHasReached(EMurderAtMidnightPhase Current, EMurderAtMidnightPhase Needed) const
+{
+	auto Rank = [](EMurderAtMidnightPhase Phase)
+	{
+		switch (Phase)
+		{
+		case EMurderAtMidnightPhase::Arrival: return 1;
+		case EMurderAtMidnightPhase::Dinner: return 2;
+		case EMurderAtMidnightPhase::Garden: return 3;
+		case EMurderAtMidnightPhase::Resolution: return 4;
+		case EMurderAtMidnightPhase::Hunt: return 5;
+		default: return 0;
+		}
+	};
+	return Rank(Current) >= Rank(Needed);
+}
+
+bool AMurderAtMidnightGameMode::IsValidCondition(const FMurderAtMidnightAgendaCondition& Condition) const
+{
+	switch (Condition.Kind)
+	{
+	case EMurderAtMidnightAgendaConditionKind::PlaceObject:
+		return !Condition.ItemId.IsNone() && !Condition.PlaceId.IsNone();
+	case EMurderAtMidnightAgendaConditionKind::EnterPlace:
+		return !Condition.PlaceId.IsNone();
+	case EMurderAtMidnightAgendaConditionKind::UnlockWithItem:
+		return !Condition.ItemId.IsNone();
+	case EMurderAtMidnightAgendaConditionKind::PlayPattern:
+		return Condition.SemitoneOffsets.Num() > 0;
+	case EMurderAtMidnightAgendaConditionKind::AcquireItem:
+		return !Condition.ItemId.IsNone();
+	default:
+		return false;
+	}
+}
+
+bool AMurderAtMidnightGameMode::IsLiveCondition(const FMurderAtMidnightQuestRuntime& Quest, int32 Index) const
+{
+	if (!Quest.bAvailable || Quest.bComplete || !Quest.Conditions.IsValidIndex(Index))
+	{
+		return false;
 	}
 
-	const bool bHasDoorAgenda = Rows.ContainsByPredicate([](const FMurderAtMidnightAgendaRow& Row)
+	switch (Quest.Policy)
 	{
-		return Row.Completion == EMurderAtMidnightAgendaCheck::DoorUnlockWithKey;
-	});
-	if (!bHasDoorAgenda)
+	case EMurderAtMidnightAgendaPolicy::All:
+		return Quest.ConditionMet.IsValidIndex(Index) && Quest.ConditionMet[Index] == 0;
+	case EMurderAtMidnightAgendaPolicy::InOrder:
+		return Index == Quest.NextCondition;
+	case EMurderAtMidnightAgendaPolicy::Any:
+	default:
+		return true;
+	}
+}
+
+bool AMurderAtMidnightGameMode::MarkQuestCondition(FMurderAtMidnightQuestRuntime& Quest, int32 Index) const
+{
+	if (!IsLiveCondition(Quest, Index))
 	{
-		FMurderAtMidnightAgendaRow Door;
-		Door.AgendaText = FText::FromString(TEXT("Find the key and unlock the door in the level"));
-		Door.Completion = EMurderAtMidnightAgendaCheck::DoorUnlockWithKey;
-		Rows.Add(Door);
+		return false;
 	}
 
-	return Rows;
+	if (Quest.Policy == EMurderAtMidnightAgendaPolicy::Any)
+	{
+		Quest.bComplete = true;
+		return true;
+	}
+
+	if (Quest.Policy == EMurderAtMidnightAgendaPolicy::InOrder)
+	{
+		Quest.NextCondition = Index + 1;
+		Quest.bComplete = Quest.NextCondition >= Quest.Conditions.Num();
+		return true;
+	}
+
+	Quest.ConditionMet[Index] = 1;
+	for (const uint8 Met : Quest.ConditionMet)
+	{
+		if (Met == 0)
+		{
+			return true;
+		}
+	}
+
+	Quest.bComplete = true;
+	return true;
+}
+
+void AMurderAtMidnightGameMode::ApplyOutcome(AMurderAtMidnightPlayerController* Who, EMurderAtMidnightAgendaConditionKind Kind, FName InItemId, FName InPlaceId, const TArray<int32>* Offsets, const TArray<int32>* Pitches)
+{
+	FMurderAtMidnightAssignedAgenda* Assigned = AssignedAgendas.Find(Who);
+	if (!Assigned)
+	{
+		return;
+	}
+
+	auto Matches = [&](const FMurderAtMidnightAgendaCondition& Condition)
+	{
+		if (Condition.Kind != Kind)
+		{
+			return false;
+		}
+
+		switch (Kind)
+		{
+		case EMurderAtMidnightAgendaConditionKind::PlaceObject:
+			return Condition.ItemId == InItemId && Condition.PlaceId == InPlaceId;
+		case EMurderAtMidnightAgendaConditionKind::EnterPlace:
+			return Condition.PlaceId == InPlaceId;
+		case EMurderAtMidnightAgendaConditionKind::UnlockWithItem:
+		case EMurderAtMidnightAgendaConditionKind::AcquireItem:
+			return Condition.ItemId == InItemId;
+		case EMurderAtMidnightAgendaConditionKind::PlayPattern:
+			if (Offsets)
+			{
+				return Condition.SemitoneOffsets == *Offsets;
+			}
+			return Pitches && PatternMatches(Condition.SemitoneOffsets, *Pitches);
+		default:
+			return false;
+		}
+	};
+
+	auto Walk = [&](FMurderAtMidnightQuestRuntime& Quest)
+	{
+		if (!Quest.bAvailable || Quest.bComplete)
+		{
+			return false;
+		}
+
+		bool bChanged = false;
+		for (int32 Index = 0; Index < Quest.Conditions.Num(); ++Index)
+		{
+			if (!Matches(Quest.Conditions[Index]))
+			{
+				continue;
+			}
+			if (MarkQuestCondition(Quest, Index))
+			{
+				bChanged = true;
+				if (Quest.bComplete)
+				{
+					break;
+				}
+			}
+		}
+		return bChanged;
+	};
+
+	const bool bGrandChanged = Walk(Assigned->Grand);
+	bool bClueChanged = false;
+	for (FMurderAtMidnightQuestRuntime& Clue : Assigned->Clues)
+	{
+		bClueChanged |= Walk(Clue);
+	}
+
+	if (bGrandChanged || bClueChanged)
+	{
+		SendPrivateAgenda(Who);
+	}
+	if (bGrandChanged && Assigned->Grand.bComplete)
+	{
+		UE_LOG(LogMurderAtMidnight, Log, TEXT("%s finished the grand quest."), *GetNameSafe(Who));
+		if (AMurderAtMidnightCharacter* Body = Cast<AMurderAtMidnightCharacter>(Who->GetPawn()))
+		{
+			if (UMurderAtMidnightInventoryComponent* Inventory = Body->GetInventory())
+			{
+				if (!Inventory->GetQuestTrophy() && GetWorld())
+				{
+					FActorSpawnParameters Params;
+					Params.Owner = Body;
+					Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+					if (AMurderAtMidnightQuestTrophy* Trophy = GetWorld()->SpawnActor<AMurderAtMidnightQuestTrophy>(Body->GetActorLocation(), Body->GetActorRotation(), Params))
+					{
+						if (UMurderAtMidnightInteractableComponent* Item = Trophy->GetInteractable())
+						{
+							Item->Configure(EMurderAtMidnightInteractKind::Quest, FName(TEXT("QuestTrophy")), NAME_None);
+							Inventory->GiveQuestTrophy(Body, Item);
+						}
+					}
+				}
+			}
+		}
+		Who->ClientInteractMessage(TEXT("You completed the grand quest."));
+		CheckAgendaWin();
+	}
+}
+
+void AMurderAtMidnightGameMode::NotePlacement(AMurderAtMidnightPlayerController* Who, FName InItemId, FName InPlaceId)
+{
+	if (!Who || InItemId.IsNone() || InPlaceId.IsNone())
+	{
+		return;
+	}
+
+	ApplyOutcome(Who, EMurderAtMidnightAgendaConditionKind::PlaceObject, InItemId, InPlaceId, nullptr, nullptr);
+}
+
+bool AMurderAtMidnightGameMode::IsQuestPlacementActive(FName PlacementId) const
+{
+	return !PlacementId.IsNone() && PlacementId == SelectedPlacementId;
+}
+
+void AMurderAtMidnightGameMode::RefreshQuestPlacements()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	int32 Matches = 0;
+	for (TActorIterator<AMurderAtMidnightQuestPlacement> It(World); It; ++It)
+	{
+		const bool bNamedMatch = IsQuestPlacementActive(It->GetPlacementId());
+		const bool bActive = It->GetPlacementId().IsNone() || bNamedMatch;
+		if (bNamedMatch)
+		{
+			++Matches;
+		}
+		It->ApplyActive(bActive);
+	}
+
+	if (!SelectedPlacementId.IsNone() && Matches == 0)
+	{
+		UE_LOG(LogMurderAtMidnight, Warning, TEXT("No quest placement uses %s, so nothing spawns for this evening."), *SelectedPlacementId.ToString());
+	}
+}
+
+void AMurderAtMidnightGameMode::RevealQuestsForPhase()
+{
+	const AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	if (!MatchState)
+	{
+		return;
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	for (TPair<TObjectPtr<AMurderAtMidnightPlayerController>, FMurderAtMidnightAssignedAgenda>& Pair : AssignedAgendas)
+	{
+		bool bRevealed = false;
+		for (FMurderAtMidnightQuestRuntime& Clue : Pair.Value.Clues)
+		{
+			if (!Clue.bAvailable && PhaseHasReached(MatchState->Phase, Clue.AvailableAt))
+			{
+				Clue.bAvailable = true;
+				Clue.StartedAt = Now;
+				bRevealed = true;
+			}
+		}
+		if (bRevealed && Pair.Key)
+		{
+			SendPrivateAgenda(Pair.Key);
+		}
+	}
+}
+
+UMurderAtMidnightScenarioProfile* AMurderAtMidnightGameMode::FindScenario(FName ScenarioName) const
+{
+	if (ScenarioName.IsNone())
+	{
+		return nullptr;
+	}
+
+	TArray<UMurderAtMidnightScenarioProfile*> Scenarios;
+	GatherScenarios(Scenarios);
+	for (UMurderAtMidnightScenarioProfile* Scenario : Scenarios)
+	{
+		if (Scenario && Scenario->GetFName().ToString().Equals(ScenarioName.ToString(), ESearchCase::IgnoreCase))
+		{
+			return Scenario;
+		}
+	}
+	return nullptr;
+}
+
+UMurderAtMidnightScenarioProfile* AMurderAtMidnightGameMode::ChooseScenario(FRandomStream& Stream) const
+{
+	if (!TestAgendaRowId.IsNone())
+	{
+		if (UMurderAtMidnightScenarioProfile* Pinned = FindScenario(TestAgendaRowId))
+		{
+			return Pinned;
+		}
+	}
+
+	TArray<UMurderAtMidnightScenarioProfile*> Scenarios;
+	GatherScenarios(Scenarios);
+	if (Scenarios.Num() == 0)
+	{
+		return nullptr;
+	}
+
+	TArray<UMurderAtMidnightScenarioProfile*> Pool = Scenarios;
+	if (Pool.Num() > 1 && !LastScenarioName.IsNone())
+	{
+		Pool.RemoveAll([this](const UMurderAtMidnightScenarioProfile* Scenario)
+		{
+			return Scenario && Scenario->GetFName() == LastScenarioName;
+		});
+		if (Pool.Num() == 0)
+		{
+			Pool = Scenarios;
+		}
+	}
+
+	int32 TotalWeight = 0;
+	for (const UMurderAtMidnightScenarioProfile* Scenario : Pool)
+	{
+		TotalWeight += Scenario ? FMath::Max(0, Scenario->Weight) : 0;
+	}
+	if (TotalWeight <= 0)
+	{
+		return Pool[Stream.RandRange(0, Pool.Num() - 1)];
+	}
+
+	int32 Roll = Stream.RandRange(1, TotalWeight);
+	for (UMurderAtMidnightScenarioProfile* Scenario : Pool)
+	{
+		Roll -= Scenario ? FMath::Max(0, Scenario->Weight) : 0;
+		if (Roll <= 0)
+		{
+			return Scenario;
+		}
+	}
+	return Pool.Last();
 }
 
 void AMurderAtMidnightGameMode::AssignAgendas()
@@ -439,63 +1531,217 @@ void AMurderAtMidnightGameMode::AssignAgendas()
 	}
 
 	AssignedAgendas.Reset();
+	SelectedPlacementId = NAME_None;
 
 	TArray<AMurderAtMidnightPlayerController*> Players;
 	GatherPlayers(Players);
-	TArray<AMurderAtMidnightPlayerController*> Guests;
+
+	SessionSeed = FMath::Rand();
+	FRandomStream Stream(SessionSeed);
+	UMurderAtMidnightScenarioProfile* Scenario = ChooseScenario(Stream);
+	if (!Scenario || !Scenario->GrandQuest)
+	{
+		UE_LOG(LogMurderAtMidnight, Warning, TEXT("No scenario with a grand quest was found. Guests have no quest."));
+		for (AMurderAtMidnightPlayerController* Player : Players)
+		{
+			SendPrivateAgenda(Player);
+		}
+		RefreshQuestPlacements();
+		return;
+	}
+
+	if (Scenario->Placements.Num() > 0)
+	{
+		const int32 Index = Stream.RandRange(0, Scenario->Placements.Num() - 1);
+		SelectedPlacementId = Scenario->Placements[Index].PlacementId;
+	}
+
+	LastScenarioName = Scenario->GetFName();
+	const AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
+	const EMurderAtMidnightPhase Phase = MatchState ? MatchState->Phase : EMurderAtMidnightPhase::Arrival;
+	UE_LOG(LogMurderAtMidnight, Log, TEXT("Scenario %s, seed %d, placement %s."),
+		*Scenario->GetName(), SessionSeed, *SelectedPlacementId.ToString());
+
 	for (AMurderAtMidnightPlayerController* Player : Players)
+	{
+		if (!Player || Player == Killer)
+		{
+			SendPrivateAgenda(Player);
+			continue;
+		}
+
+		FMurderAtMidnightAssignedAgenda Assigned;
+		Assigned.ScenarioName = Scenario->GetFName();
+		FillQuest(Assigned.Grand, Scenario->GrandQuest, FText::GetEmpty(), EMurderAtMidnightPhase::Arrival, true);
+		if (Assigned.Grand.Conditions.Num() == 0)
+		{
+			UE_LOG(LogMurderAtMidnight, Warning, TEXT("Grand quest %s has no usable condition."), *GetNameSafe(Scenario->GrandQuest));
+		}
+
+		for (const FMurderAtMidnightScenarioClue& Entry : Scenario->Clues)
+		{
+			if (!Entry.Clue)
+			{
+				continue;
+			}
+
+			FMurderAtMidnightQuestRuntime Clue;
+			const bool bAvailable = PhaseHasReached(Phase, Entry.AvailableAt);
+			FillQuest(Clue, Entry.Clue, Entry.Reward, Entry.AvailableAt, bAvailable);
+			Assigned.Clues.Add(Clue);
+		}
+
+		AssignedAgendas.Add(Player, Assigned);
+		SendPrivateAgenda(Player);
+	}
+
+	RefreshQuestPlacements();
+}
+
+FName AMurderAtMidnightGameMode::FindAgendaRowId(const FString& Typed) const
+{
+	if (UMurderAtMidnightScenarioProfile* Scenario = FindScenario(FName(*Typed)))
+	{
+		return Scenario->GetFName();
+	}
+	return NAME_None;
+}
+
+AMurderAtMidnightPlayerController* AMurderAtMidnightGameMode::ResolveTestAgendaPlayer(const TArray<AMurderAtMidnightPlayerController*>& Players) const
+{
+	if (TestAgendaRowId.IsNone())
+	{
+		return nullptr;
+	}
+
+	if (TestAgendaPlayer && Players.Contains(TestAgendaPlayer))
+	{
+		return TestAgendaPlayer;
+	}
+
+	for (AMurderAtMidnightPlayerController* Player : Players)
+	{
+		if (Player && Player->IsLocalController())
+		{
+			return Player;
+		}
+	}
+
+	return nullptr;
+}
+
+bool AMurderAtMidnightGameMode::MoveKillerOff(AMurderAtMidnightPlayerController* Guest)
+{
+	if (!Guest || Guest != Killer)
+	{
+		return Guest != nullptr;
+	}
+
+	TArray<AMurderAtMidnightPlayerController*> Players;
+	GatherPlayers(Players);
+	Players.Remove(Guest);
+
+	AMurderAtMidnightPlayerController* NewKiller = nullptr;
+	for (AMurderAtMidnightPlayerController* Player : Players)
+	{
+		if (IsAlive(Player))
+		{
+			NewKiller = Player;
+			break;
+		}
+	}
+	if (!NewKiller && Players.Num() > 0)
+	{
+		NewKiller = Players[0];
+	}
+	if (!NewKiller)
+	{
+		return false;
+	}
+
+	AssignedAgendas.Remove(NewKiller);
+	Killer = NewKiller;
+
+	TArray<AMurderAtMidnightPlayerController*> Everyone;
+	GatherPlayers(Everyone);
+	TArray<AMurderAtMidnightPlayerController*> Candidates;
+	for (AMurderAtMidnightPlayerController* Player : Everyone)
 	{
 		if (Player && Player != Killer)
 		{
-			Guests.Add(Player);
+			Candidates.Add(Player);
 		}
 	}
-	if (Guests.Num() == 0)
+	for (int32 Index = Candidates.Num() - 1; Index > 0; --Index)
+	{
+		const int32 SwapIndex = FMath::RandRange(0, Index);
+		Candidates.Swap(Index, SwapIndex);
+	}
+
+	Targets.Reset();
+	const int32 TargetCount = TargetCountForLobby(Everyone.Num());
+	for (int32 Index = 0; Index < TargetCount && Index < Candidates.Num(); ++Index)
+	{
+		Targets.Add(Candidates[Index]);
+	}
+
+	for (AMurderAtMidnightPlayerController* Player : Everyone)
+	{
+		SendPrivateRole(Player);
+	}
+	SendPrivateAgenda(NewKiller);
+	UE_LOG(LogMurderAtMidnight, Log, TEXT("%s is the killer so %s can test an agenda."), *GetNameSafe(NewKiller), *GetNameSafe(Guest));
+	return true;
+}
+
+void AMurderAtMidnightGameMode::SetTestAgenda(AMurderAtMidnightPlayerController* Who, const FString& RowName)
+{
+	if (!HasAuthority() || !Who)
 	{
 		return;
 	}
 
-	TArray<FMurderAtMidnightAgendaRow> Rows = CollectAgendaRows();
-	int32 DoorIndex = INDEX_NONE;
-	for (int32 Index = 0; Index < Rows.Num(); ++Index)
+	const FString Typed = RowName.TrimStartAndEnd();
+	FName RowId = NAME_None;
+	if (!Typed.IsEmpty())
 	{
-		if (DoorIndex == INDEX_NONE && Rows[Index].Completion == EMurderAtMidnightAgendaCheck::DoorUnlockWithKey)
+		RowId = FindAgendaRowId(Typed);
+		if (RowId.IsNone())
 		{
-			DoorIndex = Index;
+			Who->ClientInteractMessage(TEXT("That scenario is not in the project."));
+			UE_LOG(LogMurderAtMidnight, Warning, TEXT("Test scenario %s was not found."), *Typed);
+			return;
 		}
 	}
 
-	auto DealRow = [this](AMurderAtMidnightPlayerController* Guest, const FMurderAtMidnightAgendaRow& Row)
-	{
-		FMurderAtMidnightAssignedAgenda Assigned;
-		Assigned.Text = Row.AgendaText.ToString();
-		Assigned.Completion = Row.Completion;
-		AssignedAgendas.Add(Guest, Assigned);
-	};
+	TestAgendaRowId = RowId;
+	TestAgendaPlayer = RowId.IsNone() ? nullptr : Who;
 
-	if (DoorIndex != INDEX_NONE)
+	if (!bRolesAssigned)
 	{
-		const int32 GuestIndex = FMath::RandRange(0, Guests.Num() - 1);
-		DealRow(Guests[GuestIndex], Rows[DoorIndex]);
-		Guests.RemoveAt(GuestIndex);
-		Rows.RemoveAt(DoorIndex);
+		Who->ClientInteractMessage(RowId.IsNone()
+			? TEXT("The evening will choose a scenario.")
+			: FString::Printf(TEXT("The evening will use %s."), *RowId.ToString()));
+		UE_LOG(LogMurderAtMidnight, Log, TEXT("Test scenario is %s."), RowId.IsNone() ? TEXT("cleared") : *RowId.ToString());
+		return;
 	}
 
-	for (int32 Index = Rows.Num() - 1; Index > 0; --Index)
+	if (RowId.IsNone())
 	{
-		const int32 SwapIndex = FMath::RandRange(0, Index);
-		Rows.Swap(Index, SwapIndex);
+		Who->ClientInteractMessage(TEXT("The next evening will choose a scenario."));
+		UE_LOG(LogMurderAtMidnight, Log, TEXT("Test scenario is cleared."));
+		return;
 	}
 
-	for (int32 Index = 0; Index < Guests.Num() && Index < Rows.Num(); ++Index)
+	if (!MoveKillerOff(Who))
 	{
-		DealRow(Guests[Index], Rows[Index]);
+		Who->ClientInteractMessage(TEXT("Add another player before pinning a scenario."));
+		return;
 	}
 
-	for (AMurderAtMidnightPlayerController* Player : Players)
-	{
-		SendPrivateAgenda(Player);
-	}
+	AssignAgendas();
+	Who->ClientInteractMessage(FString::Printf(TEXT("The evening is using %s."), *RowId.ToString()));
+	UE_LOG(LogMurderAtMidnight, Log, TEXT("Pinned scenario %s."), *RowId.ToString());
 }
 
 void AMurderAtMidnightGameMode::SendPrivateAgenda(AMurderAtMidnightPlayerController* Controller)
@@ -507,63 +1753,144 @@ void AMurderAtMidnightGameMode::SendPrivateAgenda(AMurderAtMidnightPlayerControl
 
 	if (const FMurderAtMidnightAssignedAgenda* Assigned = AssignedAgendas.Find(Controller))
 	{
-		Controller->ClientReceiveAgendaState(Assigned->Text, Assigned->bComplete);
+		Controller->ClientReceiveAgendaState(ComposeAgendaText(*Assigned), Assigned->Grand.bComplete, ComposeAgendaHint(*Assigned));
 		UE_LOG(LogMurderAtMidnight, Log, TEXT("Sent a private agenda to %s."), *GetNameSafe(Controller));
 		return;
 	}
 
-	Controller->ClientReceiveAgendaState(FString(), false);
+	Controller->ClientReceiveAgendaState(FString(), false, FString());
 }
 
-void AMurderAtMidnightGameMode::NotifyCabinetLockChanged(AMurderAtMidnightPlayerController* Who, bool bIsOpen)
+void AMurderAtMidnightGameMode::NotifyItemPlaced(AMurderAtMidnightPlayerController* Who, FName InItemId, FName InPlaceId)
 {
 	if (!HasAuthority() || !Who)
 	{
 		return;
 	}
 
-	FMurderAtMidnightAssignedAgenda* Progress = AssignedAgendas.Find(Who);
-	if (!Progress || Progress->Completion != EMurderAtMidnightAgendaCheck::CabinetUnlockThenLock)
-	{
-		return;
-	}
-	if (Progress->bComplete)
+	NotePlacement(Who, InItemId, InPlaceId);
+}
+
+void AMurderAtMidnightGameMode::NotifyItemInPlace(FName InItemId, FName InPlaceId)
+{
+	if (!HasAuthority() || InItemId.IsNone() || InPlaceId.IsNone())
 	{
 		return;
 	}
 
-	if (bIsOpen)
+	TArray<AMurderAtMidnightPlayerController*> Guests;
+	for (const TPair<TObjectPtr<AMurderAtMidnightPlayerController>, FMurderAtMidnightAssignedAgenda>& Pair : AssignedAgendas)
 	{
-		Progress->bUnlockedCabinet = true;
-		return;
+		if (Pair.Key)
+		{
+			Guests.Add(Pair.Key);
+		}
 	}
 
-	if (Progress->bUnlockedCabinet)
+	for (AMurderAtMidnightPlayerController* Who : Guests)
 	{
-		Progress->bComplete = true;
-		SendPrivateAgenda(Who);
-		UE_LOG(LogMurderAtMidnight, Log, TEXT("A private agenda was completed."));
-		CheckAgendaWin();
+		NotePlacement(Who, InItemId, InPlaceId);
 	}
 }
 
-void AMurderAtMidnightGameMode::NotifyDoorOpened(AMurderAtMidnightPlayerController* Who)
+void AMurderAtMidnightGameMode::NotifyUnlockWithItem(AMurderAtMidnightPlayerController* Who, FName InItemId)
 {
-	if (!HasAuthority() || !Who)
+	if (!HasAuthority() || !Who || InItemId.IsNone())
 	{
 		return;
 	}
 
-	FMurderAtMidnightAssignedAgenda* Progress = AssignedAgendas.Find(Who);
-	if (!Progress || Progress->bComplete || Progress->Completion != EMurderAtMidnightAgendaCheck::DoorUnlockWithKey)
+	ApplyOutcome(Who, EMurderAtMidnightAgendaConditionKind::UnlockWithItem, InItemId, NAME_None, nullptr, nullptr);
+}
+
+void AMurderAtMidnightGameMode::NotifyEnteredPlace(AMurderAtMidnightPlayerController* Who, FName InPlaceId)
+{
+	if (!HasAuthority() || !Who || InPlaceId.IsNone())
 	{
 		return;
 	}
 
-	Progress->bComplete = true;
-	SendPrivateAgenda(Who);
-	UE_LOG(LogMurderAtMidnight, Log, TEXT("A private agenda was completed."));
-	CheckAgendaWin();
+	ApplyOutcome(Who, EMurderAtMidnightAgendaConditionKind::EnterPlace, NAME_None, InPlaceId, nullptr, nullptr);
+}
+
+void AMurderAtMidnightGameMode::NotifyPlayedPattern(AMurderAtMidnightPlayerController* Who, const TArray<int32>& Offsets)
+{
+	if (!HasAuthority() || !Who || Offsets.Num() == 0)
+	{
+		return;
+	}
+
+	ApplyOutcome(Who, EMurderAtMidnightAgendaConditionKind::PlayPattern, NAME_None, NAME_None, &Offsets, nullptr);
+}
+
+void AMurderAtMidnightGameMode::NotifyPlayedNotes(AMurderAtMidnightPlayerController* Who, const TArray<int32>& Pitches)
+{
+	if (!HasAuthority() || !Who || Pitches.Num() == 0)
+	{
+		return;
+	}
+
+	ApplyOutcome(Who, EMurderAtMidnightAgendaConditionKind::PlayPattern, NAME_None, NAME_None, nullptr, &Pitches);
+}
+
+void AMurderAtMidnightGameMode::NotifyItemAcquired(AMurderAtMidnightPlayerController* Who, FName InItemId)
+{
+	if (!HasAuthority() || !Who || InItemId.IsNone())
+	{
+		return;
+	}
+
+	ApplyOutcome(Who, EMurderAtMidnightAgendaConditionKind::AcquireItem, InItemId, NAME_None, nullptr, nullptr);
+}
+
+void AMurderAtMidnightGameMode::CheckAgendaHints()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	for (TPair<TObjectPtr<AMurderAtMidnightPlayerController>, FMurderAtMidnightAssignedAgenda>& Pair : AssignedAgendas)
+	{
+		FMurderAtMidnightAssignedAgenda& Agenda = Pair.Value;
+		if (!Pair.Key)
+		{
+			continue;
+		}
+
+		bool bSent = false;
+		auto Consider = [&](FMurderAtMidnightQuestRuntime& Quest)
+		{
+			if (!Quest.bAvailable || Quest.bComplete || Quest.bHintSent || Quest.Hint.IsEmpty())
+			{
+				return;
+			}
+			if (Now - Quest.StartedAt < Quest.HintDelaySeconds)
+			{
+				return;
+			}
+			Quest.bHintSent = true;
+			bSent = true;
+		};
+
+		Consider(Agenda.Grand);
+		for (FMurderAtMidnightQuestRuntime& Clue : Agenda.Clues)
+		{
+			Consider(Clue);
+		}
+		if (bSent)
+		{
+			SendPrivateAgenda(Pair.Key);
+			UE_LOG(LogMurderAtMidnight, Log, TEXT("Sent a private agenda hint."));
+		}
+	}
 }
 
 bool AMurderAtMidnightGameMode::IsAlive(const AMurderAtMidnightPlayerController* Controller) const
@@ -596,7 +1923,7 @@ bool AMurderAtMidnightGameMode::AllAgendasComplete() const
 
 	for (const TPair<TObjectPtr<AMurderAtMidnightPlayerController>, FMurderAtMidnightAssignedAgenda>& Pair : AssignedAgendas)
 	{
-		if (!Pair.Value.bComplete)
+		if (!Pair.Value.Grand.bComplete)
 		{
 			return false;
 		}
@@ -906,6 +2233,8 @@ void AMurderAtMidnightGameMode::StartPhase(EMurderAtMidnightPhase NewPhase)
 	{
 		CheckEveningResult();
 	}
+
+	RevealQuestsForPhase();
 }
 
 void AMurderAtMidnightGameMode::OnHuntTimer()
@@ -998,6 +2327,13 @@ void AMurderAtMidnightGameMode::SkipToNextPhase()
 	const AMurderAtMidnightGameState* MatchState = GetGameState<AMurderAtMidnightGameState>();
 	if (!MatchState || MatchState->MatchResult != EMurderAtMidnightMatchResult::None)
 	{
+		return;
+	}
+
+	if (MatchState->Phase == EMurderAtMidnightPhase::WaitingForPlayers)
+	{
+		FString Message;
+		StartEvening(nullptr, Message, true);
 		return;
 	}
 

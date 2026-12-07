@@ -11,4 +11,7 @@ UCLASS()
 class MURDERATMIDNIGHT_API AMurderAtMidnightHUD : public AHUD
 {
 	GENERATED_BODY()
+
+public:
+	virtual void DrawHUD() override;
 };

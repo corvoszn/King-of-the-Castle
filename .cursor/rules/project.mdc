@@ -1,19 +1,19 @@
 ---
-description: Manor Murder Mystery architecture and authority constraints
+description: Systems-first immersive-sim constraints
 alwaysApply: true
 ---
 
 # Project constraints
 
-Read `GDD.md`, `ARCHITECTURE.md`, and `CURSOR_RULES.md` before changing systems. System notes live in `Systems/`. Read the note for the system you are changing. Add a new note only when the user asks for one.
+Read `PROJECT_VISION.md` before changing systems. The seven principles there are the project identity. `GDD.md` only points at the archived manor-mystery design. `ARCHITECTURE.md` is a stale proposal. System notes live in `Systems/`. Read the note for the system you are changing. Add a new note only when the user asks for one.
 
-The Unreal project already exists at `MurderAtMidnight/`. Do not create a second project. Roles, private agendas, a server-checked kill, the evening result, and the Final Hunt are in place. Do not implement the rat until the user asks for that build step.
+The Unreal project already exists at `MurderAtMidnight/`. Do not create a second project.
 
-The server decides match changes. Client calls are requests.
+Build reusable systems that can interact. Do not add voting, social deduction, killer roles, a hunt, or a rat. Do not remove that existing code until the user asks for the cleanup.
 
-Never replicate the killer id, target list, agenda text, agenda progress, or victim memory to other players. Those stay on the GameMode and go out through a client RPC to the owning PlayerController.
+The server decides shared world changes. Client calls are requests.
 
-Blueprint may present results. It does not decide them. Do not add a match-manager subsystem beside the GameMode unless the user asks.
+Blueprint may present results. It does not decide them. Do not add a manager or subsystem beside the GameMode unless the user asks.
 
 No Mischief meter. No reputation score. Do not commit unless the user asks.
 

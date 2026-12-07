@@ -6,7 +6,7 @@ Letting go leaves it where it is. It does not keep your walking speed. Walking o
 
 Weight does not change the hold. It changes how long the pickup takes, and how fast you walk while carrying it. An object with no mass set picks up immediately and does not slow you.
 
-F picks up and uses a door or cabinet. Click picks up a loose object and keeps it in front of you. Another click throws it. A short click is the short throw. Holding the click, up to Max Throw Hold Seconds, is the long throw. A lighter object leaves the hand faster. A heavier one leaves slower. G lets go without a throw.
+E picks an object up into telekinetic hold, or uses a door or cabinet. It does not throw. A short press of G drops the held object. Holding G, then releasing, throws it. A lighter object leaves faster. A heavier one leaves slower. The slots and the right-hand hold are in [Inventory_and_Holding.md](Inventory_and_Holding.md).
 
 The throw speeds and the hold times are on the character, under Throw. Light Throw Speed is 1600. Heavy Throw Speed is 450, reached at Heavy Mass Kg. Min Throw Scale is 0.35, so the shortest throw is about a third of that object's full throw.
 

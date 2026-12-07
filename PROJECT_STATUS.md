@@ -1,6 +1,10 @@
 # Project status
 
-Last updated: 11 November 2026.
+Last updated: 7 December 2026.
+
+The active identity is [PROJECT_VISION.md](PROJECT_VISION.md). The manor-mystery design is archived. The notes below this banner describe the older build and are not a current audit.
+
+Last updated below: 11 November 2026.
 
 ## Systems
 
@@ -24,7 +28,7 @@ The game is a 5 to 8 player first-person murder mystery in Unreal Engine 5. The 
 - `UMurderAtMidnightInventoryComponent` on the character. The carried item id replicates to every player. Only the server writes it.
 - `UMurderAtMidnightInteractableComponent` on `AMurderAtMidnightKey` and `AMurderAtMidnightCabinet`. Whether the key is carried, who holds it, and whether the cabinet is open replicate to every player. The server owns those actors. Picking one up does not give the client ownership.
 - The server spawns one gold key and one cabinet in front of the player start when the map does not already have them. F asks to use the thing you are looking at. G asks to drop the key. A refusal is a client message to the player who asked.
-- Each guest is dealt one private agenda. The killer is dealt none. The sentence is sent only to that guest and written into a text block named AgendaText. One guest is always dealt "Find the key and unlock the door in the level". It is done when that guest opens the door while the key is in their hand. A cabinet row is done when that guest unlocks the cabinet and locks it again. CompletedText then appears for the guest who finished.
+- Each guest is dealt one private agenda from the agenda table. The killer is dealt none. The sentence is sent only to that guest and written into a text block named AgendaText. The match does not invent a cabinet or door sentence. A row is done when that guest finishes its steps. CompletedText then appears for the guest who finished. A step hint, if the row has one, is sent only to that guest after the hint delay.
 - A door uses that same key check. A blunt weapon can be picked up, carried, and dropped. A kill only lands while it is in the killer's hands. The weapon then turns bloody and stays that way, on the ground or still being carried. Everyone can see that. It does not store who used it.
 - One player is the killer. The target list is stored on the GameMode and sent only to the killer. A lobby of 2 to 4 players has one target. Five or six players have two. Seven or eight have three. Guests are not told whether they are targets. Public names are Guest 1, Guest 2, and so on.
 - K asks the server to kill the player in front of you, within about two metres. The server accepts it only from the living killer, and only against a living player. A target is removed from the killer's private list. Anyone else can be killed, and the list does not change. Every client sees that the person is dead. The body does not store who did it. The victim is told they are dead, not who attacked them.

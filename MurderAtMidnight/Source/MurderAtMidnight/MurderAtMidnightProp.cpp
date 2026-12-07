@@ -29,6 +29,11 @@ void AMurderAtMidnightProp::PostNetReceiveLocationAndRotation()
 	if (const UMurderAtMidnightInteractableComponent* Hold = GetInteractable())
 	{
 		const AMurderAtMidnightCharacter* Holder = Hold->GetCarrier();
+		if (Hold->IsInHand())
+		{
+			return;
+		}
+
 		if (Hold->IsHeldInView() && Holder && Holder->IsLocallyControlled())
 		{
 			return;

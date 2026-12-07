@@ -19,13 +19,16 @@ public class MurderAtMidnight : ModuleRules
 			"GameplayStateTreeModule",
 			"UMG",
 			"Slate",
-			"SlateCore"
+			"SlateCore",
+			"AssetRegistry"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
+			"ApplicationCore",
 			"OnlineSubsystem",
 			"OnlineSubsystemUtils",
 			"OnlineSubsystemEOS",
+			"SocketSubsystemEOS",
 			"EOSShared",
 			"EOSSDK",
 			"VoiceChat"

@@ -4,53 +4,41 @@ These rules apply to every Cursor agent working in this project.
 
 ## Read first
 
-Before changing systems, read [GDD.md](GDD.md) and [ARCHITECTURE.md](ARCHITECTURE.md). The GDD is the game. The architecture file is the Unreal layout. If they disagree, stop and ask.
+Before changing systems, read [PROJECT_VISION.md](PROJECT_VISION.md). The seven principles there are the project identity. They outrank a setting, a story, or a premise.
+
+[GDD.md](GDD.md) only points at the archived manor-mystery design. Do not implement that game. [ARCHITECTURE.md](ARCHITECTURE.md) is a stale proposal from before the current build. Do not treat it as a map of the code.
 
 Notes for one system at a time live in [Systems/README.md](Systems/README.md). Read the note for the system you are changing. Add a new note only when the user asks for one.
 
-## Do not get ahead of approval
+## Direction
 
-Steps 1 to 5 are in the project. A server-checked kill is in. The evening result is in. Do not start the hunt or the rat until the user asks for that step.
+Build reusable systems and mechanics that can interact. Prefer a behaviour on the door, the object, the sound, the NPC, or the player over a script that stages one outcome.
 
-Do not create a second Unreal project. Do not implement murder, roles, agendas, votes, the hunt, rats, or voice unless that step was requested.
+Do not add voting, social deduction, killer roles, a hunt, or a rat. That game is archived. Do not remove the existing code for it until the user asks for that cleanup.
 
-After approval, build only the step the user names. The Unreal project already exists at `MurderAtMidnight/`. The default first step adds the missing match classes onto the first-person base. Do not create a second project. Do not fill those classes with murder, roles, or agendas in the same step. Leave the Horror and Shooter sample variants in place unless the user asks to remove them.
+The server decides shared world changes: interaction, inventory, physics ownership, doors, and any other fact other players can observe. A client message is a request. Validate it on the server.
 
-## Authority
-
-The server decides every match change: phase, role, targets, murder, inventory, doors, agendas, votes, life, and wins.
-
-A client message is a request. Validate it on the server. Ignore requests that try to set a role, complete an agenda, or declare a winner.
-
-## Privacy
-
-The killer id, target list, agenda text, agenda progress, and a victim's memory are private.
-
-Send them with a client RPC to that player's PlayerController, or keep them on the server-only GameMode.
-
-Do not put them on the GameState, on a normally replicated PlayerState field, or on a world actor. Do not print them in a log that other players receive.
-
-After adding a replicated property, say who is meant to receive it.
-
-The player who hosts a listen server can still read server memory. Do not pretend replication hides secrets from that host.
+Do not add a player-facing Mischief meter or reputation score. An NPC may remember what it has perceived. That memory is not a score.
 
 ## Where code goes
 
 C++ owns rules and replication.
 
-Blueprint and data assets own durations, meshes, host lines, rooms, and agenda content. Blueprint may play a reaction to a phase or a result. It does not decide the result.
+Blueprint and data assets own durations, meshes, and presentation. Blueprint may play a reaction. It does not decide the result.
 
-Prefer a component or a data asset over a new character subclass. Do not add a manager or subsystem beside the GameMode unless the user asks. The GameMode is the match authority.
+Do not create a second Unreal project. The project is `MurderAtMidnight/`.
 
-## Game rules that are easy to break in code
+Prefer a component or a data asset over a new character subclass. Do not add a manager or subsystem beside the GameMode unless the user asks.
 
-- The target list is private to the killer.
-- Killing a guest who is not a target does not count as a target.
-- A target who disconnects is removed from the list. They are not replaced. It is not a kill.
-- Two living people means the killer and one guest. That starts the hunt.
-- Rats cannot speak and cannot vote. They keep their agenda unless they disconnect or go idle.
-- There is no Mischief meter and no reputation score.
-- Game clues do not store the killer's player id.
+## Privacy
+
+Do not replicate a new private match secret onto the GameState, a normally replicated PlayerState field, or a world actor. Send a private fact with a client RPC to the owning PlayerController, or keep it on the server-only GameMode.
+
+The existing killer id, target list, agenda text, and victim memory stay where they are until the user asks for the cleanup. Do not copy them to more clients.
+
+After adding a replicated property, say who is meant to receive it.
+
+The player who hosts a listen server can still read server memory. Do not pretend replication hides secrets from that host.
 
 ## In-engine work
 

@@ -4,13 +4,14 @@
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/OverlapResult.h"
-#include "MurderAtMidnightCabinet.h"
-#include "MurderAtMidnightDoor.h"
+#include "EngineUtils.h"
 #include "MurderAtMidnightCharacter.h"
 #include "MurderAtMidnightGameMode.h"
 #include "MurderAtMidnightInventoryComponent.h"
+#include "MurderAtMidnightPlaceVolume.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MurderAtMidnightPlayerController.h"
 #include "Net/UnrealNetwork.h"
@@ -57,13 +58,22 @@ void UMurderAtMidnightInteractableComponent::BeginPlay()
 	Super::BeginPlay();
 
 	AActor* OwnerActor = GetOwner();
-	if (OwnerActor && !OwnerActor->HasAuthority())
+	if (OwnerActor)
 	{
 		TInlineComponentArray<UPrimitiveComponent*> Parts;
 		OwnerActor->GetComponents(Parts);
 		for (UPrimitiveComponent* Part : Parts)
 		{
-			if (Part && Part->IsSimulatingPhysics())
+			if (!Part || !Part->IsSimulatingPhysics())
+			{
+				continue;
+			}
+
+			if (OwnerActor->HasAuthority())
+			{
+				bLoosePhysics = true;
+			}
+			else
 			{
 				Part->SetSimulatePhysics(false);
 			}
@@ -76,7 +86,7 @@ void UMurderAtMidnightInteractableComponent::BeginPlay()
 
 void UMurderAtMidnightInteractableComponent::KeepPlayersOff() const
 {
-	if (Kind != EMurderAtMidnightInteractKind::Pickup && Kind != EMurderAtMidnightInteractKind::Weapon)
+	if (Kind != EMurderAtMidnightInteractKind::Pickup && Kind != EMurderAtMidnightInteractKind::Weapon && Kind != EMurderAtMidnightInteractKind::Quest)
 	{
 		return;
 	}
@@ -126,50 +136,35 @@ bool UMurderAtMidnightInteractableComponent::ServerInteract(AMurderAtMidnightCha
 		return false;
 	}
 
+	if (Kind == EMurderAtMidnightInteractKind::Quest)
+	{
+		if (bQuestTrophy)
+		{
+			OutMessage = TEXT("The server refused that.");
+			return false;
+		}
+
+		return Inventory->AcquireQuestItem(Who, this, OutMessage);
+	}
+
 	if (Kind == EMurderAtMidnightInteractKind::Pickup || Kind == EMurderAtMidnightInteractKind::Weapon)
 	{
-		if (bCarried)
+		if (bQuestTrophy)
 		{
-			OutMessage = TEXT("Someone is already holding that.");
+			OutMessage = TEXT("The server refused that.");
 			return false;
 		}
 
-		if (!Inventory->TryAddItem(ItemId))
+		if (const AMurderAtMidnightCharacter* Body = Cast<AMurderAtMidnightCharacter>(OwnerActor))
 		{
-			OutMessage = TEXT("Your hands are full.");
-			return false;
-		}
-
-		Carrier = Who;
-		bCarried = true;
-		CarryMass = 0.0f;
-		if (UPrimitiveComponent* Root = Cast<UPrimitiveComponent>(OwnerActor->GetRootComponent()))
-		{
-			CarryMass = ReadCarryMass(Root);
-			TInlineComponentArray<UPrimitiveComponent*> Parts;
-			OwnerActor->GetComponents(Parts);
-			for (UPrimitiveComponent* Part : Parts)
+			if (!Body->IsRagdoll())
 			{
-				CarryMass = FMath::Max(CarryMass, ReadCarryMass(Part));
+				OutMessage = TEXT("They are still alive.");
+				return false;
 			}
 		}
 
-		const float Delay = Who->GetPickupDelay(CarryMass);
-		if (Delay <= 0.05f || !GetWorld())
-		{
-			StartHold(Who);
-		}
-		else
-		{
-			bHoldPending = true;
-			HoldPendingUntil = GetWorld()->GetTimeSeconds() + Delay;
-			SetComponentTickEnabled(true);
-		}
-
-		ApplyVisual();
-		OwnerActor->ForceNetUpdate();
-		OutMessage = Kind == EMurderAtMidnightInteractKind::Weapon ? TEXT("You picked up the weapon.") : TEXT("You picked up the key.");
-		return true;
+		return Inventory->AcquireWorldObject(Who, this, OutMessage);
 	}
 
 	if (bOpen)
@@ -196,39 +191,33 @@ bool UMurderAtMidnightInteractableComponent::ServerInteract(AMurderAtMidnightCha
 	ApplyVisual();
 	OwnerActor->ForceNetUpdate();
 	OutMessage = bOpen ? TEXT("isopen") : TEXT("isclosed");
-
-	if (UWorld* World = GetWorld())
-	{
-		if (AMurderAtMidnightGameMode* MatchMode = World->GetAuthGameMode<AMurderAtMidnightGameMode>())
-		{
-			if (AMurderAtMidnightPlayerController* Controller = Cast<AMurderAtMidnightPlayerController>(Who->GetController()))
-			{
-				if (OwnerActor->IsA(AMurderAtMidnightCabinet::StaticClass()))
-				{
-					MatchMode->NotifyCabinetLockChanged(Controller, bOpen);
-				}
-				else if (bOpen && OwnerActor->IsA(AMurderAtMidnightDoor::StaticClass()))
-				{
-					MatchMode->NotifyDoorOpened(Controller);
-				}
-			}
-		}
-	}
-
 	return true;
 }
 
-bool UMurderAtMidnightInteractableComponent::ServerDrop(AMurderAtMidnightCharacter* Who, const FVector& WorldLocation, FString& OutMessage)
+bool UMurderAtMidnightInteractableComponent::ServerDrop(AMurderAtMidnightCharacter* Who, const FVector& WorldLocation, FString& OutMessage, bool bAllowQuestItem)
 {
-	AActor* OwnerActor = GetOwner();
-	if (!OwnerActor || !OwnerActor->HasAuthority() || !Who || !bCarried || Carrier != Who)
+	if (bQuestTrophy && !bAllowQuestItem)
 	{
-		OutMessage = TEXT("You are not holding anything.");
+		OutMessage = TEXT("That stays with you.");
 		return false;
 	}
 
-	UMurderAtMidnightInventoryComponent* Inventory = Who->GetInventory();
-	if (!Inventory || !Inventory->TryRemoveItem(ItemId))
+	AActor* OwnerActor = GetOwner();
+	if (OwnerActor && OwnerActor->IsHidden() && Who)
+	{
+		OwnerActor->bOnlyRelevantToOwner = false;
+		OwnerActor->SetOwner(nullptr);
+		OwnerActor->SetActorHiddenInGame(false);
+		OwnerActor->SetActorEnableCollision(true);
+		OwnerActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+		OwnerActor->SetActorLocation(WorldLocation, false, nullptr, ETeleportType::TeleportPhysics);
+		bRestorePhysicsOnDrop = bRestorePhysicsOnDrop || bLoosePhysics;
+		Carrier = Who;
+		bCarried = true;
+		CarrySlot = EMurderAtMidnightCarrySlot::None;
+	}
+
+	if (!OwnerActor || !OwnerActor->HasAuthority() || !Who || !bCarried || Carrier != Who)
 	{
 		OutMessage = TEXT("You are not holding anything.");
 		return false;
@@ -237,9 +226,11 @@ bool UMurderAtMidnightInteractableComponent::ServerDrop(AMurderAtMidnightCharact
 	if (bHoldPending)
 	{
 		bHoldPending = false;
+		bPendingHand = false;
 		SetComponentTickEnabled(false);
 		Carrier = nullptr;
 		bCarried = false;
+		CarrySlot = EMurderAtMidnightCarrySlot::None;
 		ApplyVisual();
 		OwnerActor->ForceNetUpdate();
 		OutMessage = Kind == EMurderAtMidnightInteractKind::Weapon ? TEXT("You dropped the weapon.") : TEXT("You dropped the key.");
@@ -247,12 +238,21 @@ bool UMurderAtMidnightInteractableComponent::ServerDrop(AMurderAtMidnightCharact
 	}
 
 	const bool bPlaceAtDrop = !bRestorePhysicsOnDrop;
+	const FVector HeldPoint = OwnerActor->GetActorLocation();
 	StopHold(Who);
 	Carrier = nullptr;
 	bCarried = false;
+	CarrySlot = EMurderAtMidnightCarrySlot::None;
+	bWasReleased = true;
+	if (UPrimitiveComponent* Body = FindHoldBody())
+	{
+		Body->SetGenerateOverlapEvents(true);
+	}
+	ReportPlacement(Who, HeldPoint);
 	if (bPlaceAtDrop)
 	{
 		ReleaseAt(WorldLocation);
+		ReportPlacement(Who, WorldLocation);
 	}
 	ApplyVisual();
 	OwnerActor->ForceNetUpdate();
@@ -262,6 +262,12 @@ bool UMurderAtMidnightInteractableComponent::ServerDrop(AMurderAtMidnightCharact
 
 bool UMurderAtMidnightInteractableComponent::ServerThrow(AMurderAtMidnightCharacter* Who, const FVector& AimDirection, float HoldSeconds, FString& OutMessage)
 {
+	if (bQuestTrophy || !bCanThrow)
+	{
+		OutMessage = TEXT("You cannot throw that.");
+		return false;
+	}
+
 	AActor* OwnerActor = GetOwner();
 	if (!OwnerActor || !OwnerActor->HasAuthority() || !Who || !bCarried || Carrier != Who)
 	{
@@ -275,13 +281,6 @@ bool UMurderAtMidnightInteractableComponent::ServerThrow(AMurderAtMidnightCharac
 		return false;
 	}
 
-	UMurderAtMidnightInventoryComponent* Inventory = Who->GetInventory();
-	if (!Inventory || !Inventory->TryRemoveItem(ItemId))
-	{
-		OutMessage = TEXT("You are not holding anything.");
-		return false;
-	}
-
 	FVector Direction = AimDirection.GetSafeNormal();
 	if (Direction.IsNearlyZero())
 	{
@@ -289,9 +288,16 @@ bool UMurderAtMidnightInteractableComponent::ServerThrow(AMurderAtMidnightCharac
 	}
 
 	const float Speed = Who->GetThrowSpeed(CarryMass, HoldSeconds);
+	bWasReleased = true;
+	if (UPrimitiveComponent* Body = FindHoldBody())
+	{
+		Body->SetGenerateOverlapEvents(true);
+	}
+	ReportPlacement(Who, OwnerActor->GetActorLocation());
 	ReleaseThrown(Who, Direction * Speed);
 	Carrier = nullptr;
 	bCarried = false;
+	CarrySlot = EMurderAtMidnightCarrySlot::None;
 	ApplyVisual();
 	OwnerActor->ForceNetUpdate();
 	OutMessage = TEXT("You threw it.");
@@ -313,42 +319,8 @@ void UMurderAtMidnightInteractableComponent::ServerMarkBloody()
 
 bool UMurderAtMidnightInteractableComponent::ServerGive(AMurderAtMidnightCharacter* Giver, AMurderAtMidnightCharacter* Receiver, FString& OutMessage)
 {
-	AActor* OwnerActor = GetOwner();
-	if (!OwnerActor || !OwnerActor->HasAuthority() || !Giver || !Receiver || Giver == Receiver || !bCarried || Carrier != Giver)
-	{
-		OutMessage = TEXT("You have nothing to give.");
-		return false;
-	}
-
-	UMurderAtMidnightInventoryComponent* FromInventory = Giver->GetInventory();
-	UMurderAtMidnightInventoryComponent* ToInventory = Receiver->GetInventory();
-	if (!FromInventory || !ToInventory || !FromInventory->HasItem(ItemId))
-	{
-		OutMessage = TEXT("You have nothing to give.");
-		return false;
-	}
-
-	if (ToInventory->IsFull())
-	{
-		OutMessage = TEXT("Their hands are full.");
-		return false;
-	}
-
-	if (!FromInventory->TryRemoveItem(ItemId) || !ToInventory->TryAddItem(ItemId))
-	{
-		FromInventory->TryAddItem(ItemId);
-		OutMessage = TEXT("The server refused that.");
-		return false;
-	}
-
-	StopHold(Giver);
-	Carrier = Receiver;
-	bCarried = true;
-	StartHold(Receiver);
-	ApplyVisual();
-	OwnerActor->ForceNetUpdate();
-	OutMessage = Kind == EMurderAtMidnightInteractKind::Weapon ? TEXT("You handed over the weapon.") : TEXT("You handed over the key.");
-	return true;
+	OutMessage = TEXT("You have nothing to give.");
+	return false;
 }
 
 void UMurderAtMidnightInteractableComponent::AttachToCarrier()
@@ -369,6 +341,30 @@ void UMurderAtMidnightInteractableComponent::AttachToCarrier()
 	OwnerActor->AttachToComponent(Camera, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
 	OwnerActor->SetActorRelativeLocation(Offset);
 	OwnerActor->SetActorRelativeRotation(FRotator::ZeroRotator);
+}
+
+void UMurderAtMidnightInteractableComponent::ReportPlacement(AMurderAtMidnightCharacter* Who, const FVector& Point) const
+{
+	if (!Who || ItemId.IsNone())
+	{
+		return;
+	}
+
+	AMurderAtMidnightPlayerController* Controller = Cast<AMurderAtMidnightPlayerController>(Who->GetController());
+	UWorld* World = GetWorld();
+	AMurderAtMidnightGameMode* MatchMode = World ? World->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr;
+	if (!Controller || !MatchMode)
+	{
+		return;
+	}
+
+	for (TActorIterator<AMurderAtMidnightPlaceVolume> It(World); It; ++It)
+	{
+		if (It->ContainsPoint(Point))
+		{
+			MatchMode->NotifyItemPlaced(Controller, ItemId, It->GetPlaceId());
+		}
+	}
 }
 
 void UMurderAtMidnightInteractableComponent::ReleaseAt(const FVector& WorldLocation)
@@ -395,6 +391,12 @@ void UMurderAtMidnightInteractableComponent::ApplyVisual() const
 
 	if (Kind == EMurderAtMidnightInteractKind::Pickup || Kind == EMurderAtMidnightInteractKind::Weapon)
 	{
+		if (ItemId == FName(TEXT("Smartphone")))
+		{
+			SetShapeColor(Mesh, FLinearColor(0.05f, 0.05f, 0.07f));
+			return;
+		}
+
 		if (Kind == EMurderAtMidnightInteractKind::Weapon)
 		{
 			SetShapeColor(Mesh, bBloody ? FLinearColor(0.85f, 0.02f, 0.02f) : FLinearColor(0.22f, 0.22f, 0.24f));
@@ -440,7 +442,7 @@ FVector UMurderAtMidnightInteractableComponent::GetHoldPoint() const
 	}
 
 	return Camera->GetComponentLocation()
-		+ Camera->GetForwardVector() * HoldDistance
+		+ Camera->GetForwardVector() * CurrentHoldDistance
 		+ Camera->GetUpVector() * HoldHeight;
 }
 
@@ -474,13 +476,14 @@ float UMurderAtMidnightInteractableComponent::ReadCarryMass(UPrimitiveComponent*
 void UMurderAtMidnightInteractableComponent::CancelPendingPickup(AMurderAtMidnightCharacter* Who, const FString& Message)
 {
 	bHoldPending = false;
+	bPendingHand = false;
 	SetComponentTickEnabled(false);
 
 	if (Who)
 	{
 		if (UMurderAtMidnightInventoryComponent* Inventory = Who->GetInventory())
 		{
-			Inventory->TryRemoveItem(ItemId);
+			Inventory->ForgetHeld(this);
 		}
 		if (AMurderAtMidnightPlayerController* Controller = Cast<AMurderAtMidnightPlayerController>(Who->GetController()))
 		{
@@ -490,6 +493,7 @@ void UMurderAtMidnightInteractableComponent::CancelPendingPickup(AMurderAtMidnig
 
 	Carrier = nullptr;
 	bCarried = false;
+	CarrySlot = EMurderAtMidnightCarrySlot::None;
 	if (AActor* OwnerActor = GetOwner())
 	{
 		ApplyVisual();
@@ -581,11 +585,71 @@ bool UMurderAtMidnightInteractableComponent::IsClearOfHolder(const AActor* Owner
 	return Delta.Size2D() > Capsule->GetScaledCapsuleRadius() + 24.0f;
 }
 
+bool UMurderAtMidnightInteractableComponent::IsRagdollBody() const
+{
+	const AMurderAtMidnightCharacter* Body = Cast<AMurderAtMidnightCharacter>(GetOwner());
+	return Body && Body->IsRagdoll();
+}
+
+void UMurderAtMidnightInteractableComponent::PullRagdollToHold()
+{
+	AMurderAtMidnightCharacter* Body = Cast<AMurderAtMidnightCharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = Body ? Body->GetMesh() : nullptr;
+	if (!Mesh || !Mesh->IsSimulatingPhysics())
+	{
+		return;
+	}
+
+	FName Bone = NAME_None;
+	const FName Candidates[] = { TEXT("pelvis"), TEXT("Pelvis"), TEXT("root"), TEXT("Root") };
+	for (const FName Candidate : Candidates)
+	{
+		if (Mesh->GetBoneIndex(Candidate) != INDEX_NONE)
+		{
+			Bone = Candidate;
+			break;
+		}
+	}
+
+	if (Bone.IsNone() && Mesh->GetNumBones() > 0)
+	{
+		Bone = Mesh->GetBoneName(0);
+	}
+
+	if (Bone.IsNone())
+	{
+		return;
+	}
+
+	const FVector Delta = GetHoldPoint() - Mesh->GetBoneLocation(Bone);
+	const FVector Velocity = Mesh->GetPhysicsLinearVelocity(Bone);
+	Mesh->AddForce(Delta * 25000.0f - Velocity * 3500.0f, Bone, false);
+}
+
+void UMurderAtMidnightInteractableComponent::LaunchRagdoll(const FVector& Velocity)
+{
+	AMurderAtMidnightCharacter* Body = Cast<AMurderAtMidnightCharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = Body ? Body->GetMesh() : nullptr;
+	if (!Mesh)
+	{
+		return;
+	}
+
+	Mesh->SetAllPhysicsLinearVelocity(Velocity, false);
+	Mesh->WakeAllRigidBodies();
+}
+
 void UMurderAtMidnightInteractableComponent::PlaceAtHold()
 {
 	AActor* OwnerActor = GetOwner();
 	if (!OwnerActor || !Carrier)
 	{
+		return;
+	}
+
+	if (IsRagdollBody())
+	{
+		PullRagdollToHold();
 		return;
 	}
 
@@ -688,6 +752,18 @@ void UMurderAtMidnightInteractableComponent::StartHold(AMurderAtMidnightCharacte
 
 	bHoldPending = false;
 	bSettlingDrop = false;
+
+	if (IsRagdollBody())
+	{
+		CarryMass = FMath::Max(CarryMass, 20.0f);
+		IgnoreHolder(Who);
+		Who->ApplyCarryMass(CarryMass);
+		bHeldInView = true;
+		SetComponentTickEnabled(true);
+		OwnerActor->ForceNetUpdate();
+		return;
+	}
+
 	OwnerActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
 
 	TInlineComponentArray<UPrimitiveComponent*> Parts;
@@ -725,7 +801,7 @@ void UMurderAtMidnightInteractableComponent::StartHold(AMurderAtMidnightCharacte
 		OwnerActor->SetActorTransform(World * Relative.Inverse(), false, nullptr, ETeleportType::TeleportPhysics);
 	}
 
-	bRestorePhysicsOnDrop = bRootWasSimulating || SimulatingChild != nullptr;
+	bRestorePhysicsOnDrop = bRootWasSimulating || SimulatingChild != nullptr || bLoosePhysics;
 	CarryMass = FMath::Max(CarryMass, ReadCarryMass(SimulatingChild));
 	CarryMass = FMath::Max(CarryMass, ReadCarryMass(Root));
 
@@ -741,6 +817,14 @@ void UMurderAtMidnightInteractableComponent::StartHold(AMurderAtMidnightCharacte
 
 	IgnoreHolder(Who);
 
+	if (IsInHand())
+	{
+		ApplyHandAttachment();
+		SetComponentTickEnabled(false);
+		OwnerActor->ForceNetUpdate();
+		return;
+	}
+
 	if (const UCameraComponent* Camera = Who->GetFirstPersonCameraComponent())
 	{
 		HoldRelativeRotation = (Camera->GetComponentQuat().Inverse() * OwnerActor->GetActorQuat()).Rotator();
@@ -755,6 +839,7 @@ void UMurderAtMidnightInteractableComponent::StartHold(AMurderAtMidnightCharacte
 
 void UMurderAtMidnightInteractableComponent::StopHold(AMurderAtMidnightCharacter* Who)
 {
+	const bool bWasInFront = bHeldInView;
 	bHoldPending = false;
 	bHeldInView = false;
 
@@ -763,9 +848,21 @@ void UMurderAtMidnightInteractableComponent::StopHold(AMurderAtMidnightCharacter
 		IgnoredHolder = Who;
 	}
 
-	if (Who)
+	if (bWasInFront && Who)
 	{
 		Who->ClearCarryMass();
+	}
+
+	if (AActor* HeldActor = GetOwner())
+	{
+		HeldActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+	}
+
+	if (IsRagdollBody())
+	{
+		RestoreHolder();
+		SetComponentTickEnabled(false);
+		return;
 	}
 
 	if (AActor* OwnerActor = GetOwner())
@@ -804,6 +901,7 @@ void UMurderAtMidnightInteractableComponent::StopHold(AMurderAtMidnightCharacter
 
 void UMurderAtMidnightInteractableComponent::ReleaseThrown(AMurderAtMidnightCharacter* Who, const FVector& Velocity)
 {
+	const bool bWasInFront = bHeldInView;
 	bHoldPending = false;
 	bHeldInView = false;
 	bSettlingDrop = false;
@@ -813,9 +911,22 @@ void UMurderAtMidnightInteractableComponent::ReleaseThrown(AMurderAtMidnightChar
 		IgnoredHolder = Who;
 	}
 
-	if (Who)
+	if (bWasInFront && Who)
 	{
 		Who->ClearCarryMass();
+	}
+
+	if (AActor* HeldActor = GetOwner())
+	{
+		HeldActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+	}
+
+	if (IsRagdollBody())
+	{
+		LaunchRagdoll(Velocity);
+		RestoreHolder();
+		SetComponentTickEnabled(false);
+		return;
 	}
 
 	if (AActor* OwnerActor = GetOwner())
@@ -897,6 +1008,12 @@ void UMurderAtMidnightInteractableComponent::TickComponent(float DeltaTime, ELev
 
 	if (!OwnerActor->HasAuthority())
 	{
+		if (IsRagdollBody() && bHeldInView)
+		{
+			PullRagdollToHold();
+			return;
+		}
+
 		if (bHeldInView && Carrier && Carrier->IsLocallyControlled())
 		{
 			PlaceAtHold();
@@ -927,7 +1044,7 @@ void UMurderAtMidnightInteractableComponent::TickComponent(float DeltaTime, ELev
 		return;
 	}
 
-	if (!bCarried || !Carrier)
+	if (!bCarried || !Carrier || IsInHand())
 	{
 		return;
 	}
@@ -943,6 +1060,7 @@ void UMurderAtMidnightInteractableComponent::TickComponent(float DeltaTime, ELev
 		if (GetWorld() && GetWorld()->GetTimeSeconds() >= HoldPendingUntil)
 		{
 			bHoldPending = false;
+			CarrySlot = EMurderAtMidnightCarrySlot::Telekinetic;
 			StartHold(Carrier);
 		}
 		return;
@@ -953,17 +1071,216 @@ void UMurderAtMidnightInteractableComponent::TickComponent(float DeltaTime, ELev
 
 void UMurderAtMidnightInteractableComponent::OnRep_State()
 {
-	if (!bCarried)
+	if (IsInHand() && Carrier)
+	{
+		ApplyHandAttachment();
+	}
+	else if (!bCarried)
 	{
 		if (AActor* OwnerActor = GetOwner())
 		{
-			OwnerActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+			if (!OwnerActor->IsHidden())
+			{
+				OwnerActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+			}
 		}
 	}
 
 	const bool bFollowLocally = bHeldInView && Carrier && Carrier->IsLocallyControlled();
-	SetComponentTickEnabled(bFollowLocally);
+	const bool bFollowRagdoll = IsRagdollBody() && bHeldInView;
+	SetComponentTickEnabled(bFollowLocally || bFollowRagdoll);
 	ApplyVisual();
+}
+
+bool UMurderAtMidnightInteractableComponent::CanStore() const
+{
+	return bCanStore && !bQuestTrophy && !IsRagdollBody();
+}
+
+void UMurderAtMidnightInteractableComponent::MarkQuestTrophy()
+{
+	bQuestTrophy = true;
+	bCanStore = false;
+	bCanThrow = false;
+	Kind = EMurderAtMidnightInteractKind::Quest;
+}
+
+void UMurderAtMidnightInteractableComponent::UseItem_Implementation(AMurderAtMidnightCharacter* Who)
+{
+}
+
+void UMurderAtMidnightInteractableComponent::AddHoldRotation(const FRotator& Delta)
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor || !OwnerActor->HasAuthority() || !IsTelekinetic())
+	{
+		return;
+	}
+
+	HoldRelativeRotation += Delta;
+	OwnerActor->ForceNetUpdate();
+}
+
+void UMurderAtMidnightInteractableComponent::AddHoldDistance(float Delta)
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor || !OwnerActor->HasAuthority() || !IsTelekinetic())
+	{
+		return;
+	}
+
+	CurrentHoldDistance = FMath::Clamp(CurrentHoldDistance + Delta, MinHoldDistance, MaxHoldDistance);
+	OwnerActor->ForceNetUpdate();
+}
+
+void UMurderAtMidnightInteractableComponent::BeginTelekineticHold(AMurderAtMidnightCharacter* Who)
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor || !OwnerActor->HasAuthority() || !Who)
+	{
+		return;
+	}
+
+	OwnerActor->bOnlyRelevantToOwner = false;
+	OwnerActor->SetOwner(nullptr);
+	OwnerActor->SetActorHiddenInGame(false);
+	OwnerActor->SetActorEnableCollision(true);
+	bPendingHand = false;
+	bHeldInView = false;
+	Carrier = Who;
+	bCarried = true;
+	bWasReleased = false;
+	CarrySlot = EMurderAtMidnightCarrySlot::Telekinetic;
+	CurrentHoldDistance = FMath::Clamp(CurrentHoldDistance > 0.0f ? CurrentHoldDistance : HoldDistance, MinHoldDistance, MaxHoldDistance);
+	CarryMass = 0.0f;
+	if (UPrimitiveComponent* Root = Cast<UPrimitiveComponent>(OwnerActor->GetRootComponent()))
+	{
+		CarryMass = ReadCarryMass(Root);
+		TInlineComponentArray<UPrimitiveComponent*> Parts;
+		OwnerActor->GetComponents(Parts);
+		for (UPrimitiveComponent* Part : Parts)
+		{
+			CarryMass = FMath::Max(CarryMass, ReadCarryMass(Part));
+		}
+	}
+
+	const float Delay = Who->GetPickupDelay(CarryMass);
+	if (Delay <= 0.05f || !GetWorld() || IsRagdollBody())
+	{
+		StartHold(Who);
+	}
+	else
+	{
+		bHoldPending = true;
+		HoldPendingUntil = GetWorld()->GetTimeSeconds() + Delay;
+		SetComponentTickEnabled(true);
+	}
+
+	ApplyVisual();
+	OwnerActor->ForceNetUpdate();
+}
+
+void UMurderAtMidnightInteractableComponent::BeginHandHold(AMurderAtMidnightCharacter* Who)
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor || !OwnerActor->HasAuthority() || !Who)
+	{
+		return;
+	}
+
+	Who->ClearCarryMass();
+	OwnerActor->bOnlyRelevantToOwner = false;
+	OwnerActor->SetOwner(nullptr);
+	OwnerActor->SetActorHiddenInGame(false);
+	OwnerActor->SetActorEnableCollision(true);
+	OwnerActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+	bRestorePhysicsOnDrop = bRestorePhysicsOnDrop || bLoosePhysics;
+	bPendingHand = false;
+	bHoldPending = false;
+	Carrier = Who;
+	bCarried = true;
+	bHeldInView = false;
+	CarrySlot = EMurderAtMidnightCarrySlot::Hand;
+	StartHold(Who);
+	ApplyVisual();
+	OwnerActor->ForceNetUpdate();
+}
+
+void UMurderAtMidnightInteractableComponent::HideForInventory(AMurderAtMidnightCharacter* Who)
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor || !OwnerActor->HasAuthority() || !Who)
+	{
+		return;
+	}
+
+	bHoldPending = false;
+	bPendingHand = false;
+	bHeldInView = false;
+	bCarried = false;
+	Carrier = nullptr;
+	CarrySlot = EMurderAtMidnightCarrySlot::None;
+	SetComponentTickEnabled(false);
+	Who->ClearCarryMass();
+
+	TInlineComponentArray<UPrimitiveComponent*> Parts;
+	OwnerActor->GetComponents(Parts);
+	for (UPrimitiveComponent* Part : Parts)
+	{
+		if (Part && Part->IsSimulatingPhysics())
+		{
+			bLoosePhysics = true;
+			Part->SetPhysicsLinearVelocity(FVector::ZeroVector);
+			Part->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+			Part->SetSimulatePhysics(false);
+		}
+	}
+
+	if (USceneComponent* Capsule = Who->GetCapsuleComponent())
+	{
+		OwnerActor->AttachToComponent(Capsule, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+		OwnerActor->SetActorRelativeLocation(FVector::ZeroVector);
+		OwnerActor->SetActorRelativeRotation(FRotator::ZeroRotator);
+	}
+
+	OwnerActor->SetOwner(Who);
+	OwnerActor->bOnlyRelevantToOwner = true;
+	OwnerActor->SetActorHiddenInGame(true);
+	OwnerActor->SetActorEnableCollision(false);
+	RestoreHolder();
+	ApplyVisual();
+	OwnerActor->ForceNetUpdate();
+}
+
+void UMurderAtMidnightInteractableComponent::ApplyHandAttachment()
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor || !Carrier || !IsInHand())
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* BodyMesh = Carrier->GetMesh();
+	if (!BodyMesh)
+	{
+		return;
+	}
+
+	const FName SocketName(TEXT("hand_r"));
+	if (BodyMesh->DoesSocketExist(SocketName))
+	{
+		OwnerActor->AttachToComponent(BodyMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale, SocketName);
+		OwnerActor->SetActorRelativeLocation(HandOffset);
+	}
+	else
+	{
+		OwnerActor->AttachToComponent(BodyMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+		OwnerActor->SetActorRelativeLocation(FVector(8.0f, 12.0f, 4.0f) + HandOffset);
+	}
+
+	OwnerActor->SetActorRelativeRotation(HandRotation);
+	OwnerActor->SetActorHiddenInGame(false);
+	OwnerActor->SetActorEnableCollision(true);
 }
 
 void UMurderAtMidnightInteractableComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -975,5 +1292,7 @@ void UMurderAtMidnightInteractableComponent::GetLifetimeReplicatedProps(TArray<F
 	DOREPLIFETIME(UMurderAtMidnightInteractableComponent, bBloody);
 	DOREPLIFETIME(UMurderAtMidnightInteractableComponent, Carrier);
 	DOREPLIFETIME(UMurderAtMidnightInteractableComponent, bHeldInView);
+	DOREPLIFETIME(UMurderAtMidnightInteractableComponent, CarrySlot);
 	DOREPLIFETIME(UMurderAtMidnightInteractableComponent, HoldRelativeRotation);
+	DOREPLIFETIME(UMurderAtMidnightInteractableComponent, CurrentHoldDistance);
 }

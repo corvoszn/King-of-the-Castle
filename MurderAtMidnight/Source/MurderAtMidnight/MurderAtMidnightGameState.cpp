@@ -20,6 +20,9 @@ void AMurderAtMidnightGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProp
 	DOREPLIFETIME(AMurderAtMidnightGameState, bVoteOpen);
 	DOREPLIFETIME(AMurderAtMidnightGameState, bVoteLocked);
 	DOREPLIFETIME(AMurderAtMidnightGameState, MatchResult);
+	DOREPLIFETIME(AMurderAtMidnightGameState, LobbyCode);
+	DOREPLIFETIME(AMurderAtMidnightGameState, bLobbyOpen);
+	DOREPLIFETIME(AMurderAtMidnightGameState, LobbyMembers);
 }
 
 double AMurderAtMidnightGameState::GetPhaseSecondsRemaining() const

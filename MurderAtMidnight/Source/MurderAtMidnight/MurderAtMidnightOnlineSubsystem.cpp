@@ -7,7 +7,9 @@
 #include "IOnlineSubsystemEOS.h"
 #include "OnlineSubsystemEOSTypesPublic.h"
 #include "MurderAtMidnight.h"
+#include "MurderAtMidnightGameInstance.h"
 #include "MurderAtMidnightPlayerController.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "Online/OnlineSessionNames.h"
 #include "OnlineSessionSettings.h"
 #include "OnlineSubsystem.h"
@@ -35,13 +37,43 @@ namespace
 void UMurderAtMidnightOnlineSubsystem::Host()
 {
 	Pending = EPendingAction::Host;
+	PendingJoinCode.Reset();
 	BeginLogin();
 }
 
-void UMurderAtMidnightOnlineSubsystem::Join()
+void UMurderAtMidnightOnlineSubsystem::HostLocal()
+{
+	Pending = EPendingAction::None;
+	ActiveJoinCode.Reset();
+
+	UGameInstance* Instance = GetGameInstance();
+	UWorld* World = Instance ? Instance->GetWorld() : nullptr;
+	const ENetMode NetMode = World ? World->GetNetMode() : NM_Standalone;
+	const bool bAlreadyServing = NetMode == NM_ListenServer || NetMode == NM_DedicatedServer;
+	if (!bAlreadyServing)
+	{
+		APlayerController* Controller = World ? World->GetFirstPlayerController() : nullptr;
+		if (Controller && Controller->IsLocalController())
+		{
+			Controller->ClientTravel(TEXT("/Game/FirstPerson/Lvl_FirstPerson?listen?bUseIPSockets"), TRAVEL_Absolute);
+		}
+	}
+
+	TellLocalPlayer(TEXT("Hosting on this computer."));
+}
+
+void UMurderAtMidnightOnlineSubsystem::Join(const FString& Code)
 {
 	Pending = EPendingAction::Join;
+	PendingJoinCode = Code.TrimStartAndEnd().ToUpper();
 	BeginLogin();
+}
+
+void UMurderAtMidnightOnlineSubsystem::Invite()
+{
+	const FString Code = ActiveJoinCode.IsEmpty() ? TEXT("127.0.0.1") : ActiveJoinCode;
+	FPlatformApplicationMisc::ClipboardCopy(*Code);
+	TellLocalPlayer(FString::Printf(TEXT("Invite copied: %s"), *Code));
 }
 
 IOnlineSubsystem* UMurderAtMidnightOnlineSubsystem::GetOnline() const
@@ -61,6 +93,11 @@ void UMurderAtMidnightOnlineSubsystem::TellLocalPlayer(const FString& Line)
 	if (GEngine)
 	{
 		GEngine->AddOnScreenDebugMessage(100, 8.f, FColor::White, Line);
+	}
+
+	if (UMurderAtMidnightGameInstance* Instance = Cast<UMurderAtMidnightGameInstance>(GetGameInstance()))
+	{
+		Instance->SetLobbyStatus(Line);
 	}
 
 	UGameInstance* Instance = GetGameInstance();
@@ -104,6 +141,12 @@ void UMurderAtMidnightOnlineSubsystem::BeginLogin()
 	IOnlineIdentityPtr Identity = Subsystem ? Subsystem->GetIdentityInterface() : nullptr;
 	if (!Identity.IsValid())
 	{
+		if (Pending == EPendingAction::Host)
+		{
+			HostLocal();
+			return;
+		}
+
 		Pending = EPendingAction::None;
 		TellLocalPlayer(TEXT("EOS is not ready."));
 		return;
@@ -240,6 +283,7 @@ void UMurderAtMidnightOnlineSubsystem::CreateLobby()
 	Settings.bUsesPresence = false;
 	Settings.bUseLobbiesIfAvailable = true;
 	Settings.bUseLobbiesVoiceChatIfAvailable = true;
+	Settings.bAllowInvites = true;
 	Settings.Set(OSSEOS_BUCKET_ID_ATTRIBUTE_KEY, LobbyBucket, EOnlineDataAdvertisementType::ViaOnlineService);
 	Settings.Set(SEARCH_KEYWORDS, LobbyKeyword, EOnlineDataAdvertisementType::ViaOnlineService);
 	Settings.Set(SETTING_MAPNAME, FString(TEXT("/Game/FirstPerson/Lvl_FirstPerson")), EOnlineDataAdvertisementType::ViaOnlineService);

@@ -91,6 +91,11 @@ private:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UTextBlock> AgendaText;
 
+	/** Optional. When it is missing, the hint is drawn under the agenda sentence. */
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> AgendaHintText;
+
+	/** Shown when this player's agenda is finished. The sentence is the one written in the widget. */
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UTextBlock> CompletedText;
 

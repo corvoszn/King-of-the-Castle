@@ -19,6 +19,36 @@ void AMurderAtMidnightPlayerState::SetLifeState(EMurderAtMidnightLifeState NewSt
 	OnRep_LifeState();
 }
 
+void AMurderAtMidnightPlayerState::SetCharacterId(FName NewId)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	CharacterId = NewId;
+}
+
+void AMurderAtMidnightPlayerState::SetLobbyMemberId(const FString& NewId)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	LobbyMemberId = NewId;
+}
+
+void AMurderAtMidnightPlayerState::SetLobbyHost(bool bHost)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	bLobbyHost = bHost;
+}
+
 void AMurderAtMidnightPlayerState::OnRep_LifeState()
 {
 	if (LifeState != EMurderAtMidnightLifeState::Dead)
@@ -36,6 +66,9 @@ void AMurderAtMidnightPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimePr
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-	// Public fact. Every client receives this.
+	// Public facts. Every client receives these. The character id is not a role.
 	DOREPLIFETIME(AMurderAtMidnightPlayerState, LifeState);
+	DOREPLIFETIME(AMurderAtMidnightPlayerState, CharacterId);
+	DOREPLIFETIME(AMurderAtMidnightPlayerState, LobbyMemberId);
+	DOREPLIFETIME(AMurderAtMidnightPlayerState, bLobbyHost);
 }

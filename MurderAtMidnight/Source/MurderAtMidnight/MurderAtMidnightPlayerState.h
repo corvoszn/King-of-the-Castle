@@ -35,8 +35,29 @@ public:
 	UPROPERTY(ReplicatedUsing = OnRep_LifeState, BlueprintReadOnly, Category = "Match")
 	EMurderAtMidnightLifeState LifeState = EMurderAtMidnightLifeState::InLobby;
 
+	/** Public guest dealt at the start of the evening. Every client receives this. It is not a role. */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Lobby")
+	FName CharacterId;
+
+	/** This machine's id in the lobby list. Every client receives this. It is not a secret. */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Lobby")
+	FString LobbyMemberId;
+
+	/** The lobby host. Every client receives this. It is not the killer. */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Lobby")
+	bool bLobbyHost = false;
+
 	/** Server only. Writes the public life state. */
 	void SetLifeState(EMurderAtMidnightLifeState NewState);
+
+	/** Server only. Writes the public guest id. */
+	void SetCharacterId(FName NewId);
+
+	/** Server only. Writes this player's lobby member id. */
+	void SetLobbyMemberId(const FString& NewId);
+
+	/** Server only. Marks the player who is hosting this lobby. */
+	void SetLobbyHost(bool bHost);
 
 	UFUNCTION()
 	void OnRep_LifeState();

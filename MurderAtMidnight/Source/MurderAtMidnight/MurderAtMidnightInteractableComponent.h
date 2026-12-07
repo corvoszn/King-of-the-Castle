@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Engine/EngineTypes.h"
+#include "Engine/Texture2D.h"
 #include "MurderAtMidnightCharacter.h"
 #include "MurderAtMidnightInteractableComponent.generated.h"
 
@@ -13,7 +14,18 @@ enum class EMurderAtMidnightInteractKind : uint8
 {
 	Pickup,
 	LockedContainer,
-	Weapon
+	Weapon,
+	/** A world clue. The quest trophy is separate and is never picked up with E. */
+	Quest UMETA(DisplayName = "Quest")
+};
+
+/** Where a carried object sits. A stored object that is not held uses None and is hidden. */
+UENUM()
+enum class EMurderAtMidnightCarrySlot : uint8
+{
+	None,
+	Telekinetic,
+	Hand
 };
 
 /**
@@ -31,21 +43,62 @@ public:
 
 	void Configure(EMurderAtMidnightInteractKind InKind, FName InItemId, FName InRequiredItemId);
 
+	EMurderAtMidnightCarrySlot GetCarrySlot() const { return CarrySlot; }
+	bool IsInHand() const { return CarrySlot == EMurderAtMidnightCarrySlot::Hand; }
+	bool IsTelekinetic() const { return CarrySlot == EMurderAtMidnightCarrySlot::Telekinetic; }
+	bool CanStore() const;
+	bool CanThrow() const { return bCanThrow && !bQuestTrophy; }
+	bool IsQuestTrophy() const { return bQuestTrophy; }
+	void MarkQuestTrophy();
+	class UTexture2D* GetIcon() const { return Icon; }
+
+	/** Server only. Float this object in front of the player. */
+	void BeginTelekineticHold(AMurderAtMidnightCharacter* Who);
+
+	/** Server only. Attach this object to the right hand. */
+	void BeginHandHold(AMurderAtMidnightCharacter* Who);
+
+	/** Server only. Hide a stored object. Other players do not see it. */
+	void HideForInventory(AMurderAtMidnightCharacter* Who);
+
+	/** Server only. Add yaw, pitch, and roll while it is floating. */
+	void AddHoldRotation(const FRotator& Delta);
+
+	/** Server only. Change the float distance, clamped to the object's limits. */
+	void AddHoldDistance(float Delta);
+
+	/** Item-specific use. The weapon kill is decided by the controller before this runs. */
+	UFUNCTION(BlueprintNativeEvent, Category = "Interact")
+	void UseItem(AMurderAtMidnightCharacter* Who);
+
+	/** Attach the actor to the carrier's right hand. Safe to call on the client. */
+	void ApplyHandAttachment();
+
 	bool IsCarried() const { return bCarried; }
 	bool IsOpen() const { return bOpen; }
 	bool IsHoldPending() const { return bHoldPending; }
 	bool IsHeldInView() const { return bHeldInView; }
-	bool CanBeCarried() const { return Kind == EMurderAtMidnightInteractKind::Pickup || Kind == EMurderAtMidnightInteractKind::Weapon; }
+	bool CanBeCarried() const
+	{
+		return !bQuestTrophy && (Kind == EMurderAtMidnightInteractKind::Pickup
+			|| Kind == EMurderAtMidnightInteractKind::Weapon
+			|| Kind == EMurderAtMidnightInteractKind::Quest);
+	}
+	bool IsRagdollBody() const;
 	bool IsWeapon() const { return Kind == EMurderAtMidnightInteractKind::Weapon; }
+	bool IsQuestItem() const { return Kind == EMurderAtMidnightInteractKind::Quest; }
+	EMurderAtMidnightInteractKind GetKind() const { return Kind; }
 	bool IsBloody() const { return bBloody; }
 	FName GetItemId() const { return ItemId; }
+	FName GetRequiredItemId() const { return RequiredItemId; }
+	bool WasReleased() const { return bWasReleased; }
 	AMurderAtMidnightCharacter* GetCarrier() const { return Carrier; }
 
 	/** Server only. Pickup or unlock, after the controller has already checked range. */
 	bool ServerInteract(AMurderAtMidnightCharacter* Who, FString& OutMessage);
 
-	/** Server only. Put a carried pickup back in the world. */
-	bool ServerDrop(AMurderAtMidnightCharacter* Who, const FVector& WorldLocation, FString& OutMessage);
+	/** Server only. Put a carried pickup back in the world. A quest item refuses unless the release is forced. */
+	bool ServerDrop(AMurderAtMidnightCharacter* Who, const FVector& WorldLocation, FString& OutMessage, bool bAllowQuestItem = false);
 
 	/** Server only. Launch a carried pickup along the aim. Speed comes from its weight and how long the click was held. */
 	bool ServerThrow(AMurderAtMidnightCharacter* Who, const FVector& AimDirection, float HoldSeconds, FString& OutMessage);
@@ -79,10 +132,43 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Interact")
 	EMurderAtMidnightInteractKind Kind = EMurderAtMidnightInteractKind::Pickup;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Interact")
+	/** Picture drawn in this object's inventory slot. Empty uses a plain fill. */
+	UPROPERTY(EditAnywhere, Category = "Interact")
+	TObjectPtr<UTexture2D> Icon;
+
+	/** Right-hand position, added to the hand socket. Centimetres. */
+	UPROPERTY(EditAnywhere, Category = "Hold")
+	FVector HandOffset = FVector::ZeroVector;
+
+	/** Right-hand rotation, added to the hand socket. Degrees. */
+	UPROPERTY(EditAnywhere, Category = "Hold")
+	FRotator HandRotation = FRotator::ZeroRotator;
+
+	UPROPERTY(EditAnywhere, Category = "Hold", meta = (ClampMin = "20"))
+	float MinHoldDistance = 40.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Hold", meta = (ClampMin = "40"))
+	float MaxHoldDistance = 180.0f;
+
+	/** When false, 1, 2, and 3 will not store this object. A body leaves this off. */
+	UPROPERTY(EditAnywhere, Category = "Interact")
+	bool bCanStore = true;
+
+	UPROPERTY(EditAnywhere, Category = "Interact")
+	bool bCanThrow = true;
+
+	bool bQuestTrophy = false;
+
+	/** Replicated float distance. Everyone sees the same hold. */
+	UPROPERTY(Replicated)
+	float CurrentHoldDistance = 80.0f;
+
+	/** This object's own name. A quest condition acquires this id. Salt for the stew. Leave the cabinet key as CabinetKey. */
+	UPROPERTY(EditAnywhere, Category = "Interact")
 	FName ItemId;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Interact")
+	/** What the carrier must already have. Used by a locked container. Empty means nothing is required. */
+	UPROPERTY(EditAnywhere, Category = "Interact")
 	FName RequiredItemId;
 
 	/** True when a person is holding this pickup. Everyone receives this. */
@@ -105,12 +191,17 @@ private:
 	UPROPERTY(ReplicatedUsing = OnRep_State)
 	bool bHeldInView = false;
 
+	/** Front, left hand, or right hand. None when it is loose or pocketed. Everyone receives this. */
+	UPROPERTY(ReplicatedUsing = OnRep_State)
+	EMurderAtMidnightCarrySlot CarrySlot = EMurderAtMidnightCarrySlot::None;
+
 	/** Rotation relative to the holder's view, captured when the hold starts. Everyone receives this. */
 	UPROPERTY(Replicated)
 	FRotator HoldRelativeRotation = FRotator::ZeroRotator;
 
 	void AttachToCarrier();
 	void ReleaseAt(const FVector& WorldLocation);
+	void ReportPlacement(AMurderAtMidnightCharacter* Who, const FVector& Point) const;
 	void ApplyVisual() const;
 	void StartHold(AMurderAtMidnightCharacter* Who);
 	void StopHold(AMurderAtMidnightCharacter* Who);
@@ -129,14 +220,24 @@ private:
 	void IgnoreHolder(AMurderAtMidnightCharacter* Who);
 	void RestoreHolder();
 	void KeepPlayersOff() const;
+	void PullRagdollToHold();
+	void LaunchRagdoll(const FVector& Velocity);
 
 	bool bHoldPending = false;
+	bool bPendingHand = false;
+	bool bPendingLeft = false;
+
+	/** Server only. Set when this object is dropped or thrown, so a place box can see the landing. */
+	bool bWasReleased = false;
 	bool bSettlingDrop = false;
 	int32 SettleFrames = 0;
 	FVector SettledDropLocation = FVector::ZeroVector;
 	float HoldPendingUntil = 0.0f;
 	float CarryMass = 0.0f;
 	bool bRestorePhysicsOnDrop = false;
+
+	/** Server only. This object was simulating when it was loose, so a later drop turns simulation back on. */
+	bool bLoosePhysics = false;
 
 	/** Parts whose pawn collision was turned off for the hold, so it can be put back. */
 	TArray<TObjectPtr<UPrimitiveComponent>> IgnoredParts;

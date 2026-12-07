@@ -1,0 +1,59 @@
+[
+  {
+    "Name": "SaltTheStew",
+    "AgendaText": "Sabotage the dinner. Find a bottle of salt and pour it all into the pot of stew.",
+    "Policy": "Any",
+    "Conditions": [
+      {
+        "Kind": "PlaceObject",
+        "ItemId": "Salt",
+        "PlaceId": "StewPot",
+        "SemitoneOffsets": []
+      }
+    ],
+    "Hint": "Find the salt and drop it into the stew.",
+    "HintDelaySeconds": 0
+  },
+  {
+    "Name": "EnterLibrary",
+    "AgendaText": "Gain access to the library.",
+    "Policy": "Any",
+    "Conditions": [
+      {
+        "Kind": "UnlockWithItem",
+        "ItemId": "LibraryKey",
+        "PlaceId": "None",
+        "SemitoneOffsets": []
+      },
+      {
+        "Kind": "UnlockWithItem",
+        "ItemId": "Lockpick",
+        "PlaceId": "None",
+        "SemitoneOffsets": []
+      },
+      {
+        "Kind": "EnterPlace",
+        "ItemId": "None",
+        "PlaceId": "LibraryFloor",
+        "SemitoneOffsets": []
+      }
+    ],
+    "Hint": "The key is hidden where he studies.",
+    "HintDelaySeconds": 0
+  },
+  {
+    "Name": "Twinkle",
+    "AgendaText": "Twinkle, twinkle little star",
+    "Policy": "Any",
+    "Conditions": [
+      {
+        "Kind": "PlayPattern",
+        "ItemId": "None",
+        "PlaceId": "None",
+        "SemitoneOffsets": [0, 0, 7, 7, 9, 9, 7]
+      }
+    ],
+    "Hint": "Play the first seven notes. Any starting note works if the jumps stay the same.",
+    "HintDelaySeconds": 0
+  }
+]

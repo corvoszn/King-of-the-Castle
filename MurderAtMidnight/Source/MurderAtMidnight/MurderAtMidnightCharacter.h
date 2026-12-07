@@ -12,6 +12,7 @@ class UInputComponent;
 class USkeletalMeshComponent;
 class UCameraComponent;
 class UInputAction;
+class UMurderAtMidnightInteractableComponent;
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
@@ -81,11 +82,22 @@ protected:
 	UFUNCTION(BlueprintCallable, Category="Input")
 	virtual void DoJumpEnd();
 
-	void InteractPressed();
+	void UsePressed();
 	void DropPressed();
+	void DropReleased();
 	void KillPressed();
 	void PrimaryClickPressed();
-	void PrimaryClickReleased();
+	void SecondaryClickPressed();
+	void SelectSlotOne();
+	void SelectSlotTwo();
+	void SelectSlotThree();
+	void CycleSlotUp();
+	void CycleSlotDown();
+	void QuestPressed();
+	void RotateHeldPressed();
+	void RotateHeldReleased();
+	void DistanceCloser();
+	void DistanceFarther();
 	void VotePressed();
 	void SkipPhasePressed();
 
@@ -93,15 +105,38 @@ public:
 
 	void ApplyDeadBody();
 
+	/** Server only. Drops ordinary carried objects. The quest trophy stays owned. */
+	void ReleaseCarriedObjects();
+
+	/** Local camera only. Right click. */
+	void ToggleZoom();
+
+	bool IsTurningHeldObject() const { return bTurningHeldObject; }
+
 private:
 	bool bDeadBodyApplied = false;
+	bool bCarriedReleased = false;
+	bool bTurningHeldObject = false;
+	bool bZoomed = false;
+	bool bZoomSaved = false;
+	float SavedFieldOfView = 70.0f;
+	double DropPressedAt = -1.0;
 
 protected:
 
 	/** Set up input action bindings */
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* InputComponent) override;
-	
+
+	/** Holding G at least this long, then releasing, throws. A shorter press drops. */
+	UPROPERTY(EditAnywhere, Category = "Throw", meta = (ClampMin = "0.05"))
+	float ThrowHoldThreshold = 0.25f;
+
+	/** Right-click field of view. The normal view is whatever the camera already uses. */
+	UPROPERTY(EditAnywhere, Category = "Zoom", meta = (ClampMin = "10", ClampMax = "90"))
+	float ZoomedFieldOfView = 40.0f;
+
 
 public:
 
@@ -112,6 +147,10 @@ public:
 	UCameraComponent* GetFirstPersonCameraComponent() const { return FirstPersonCameraComponent; }
 
 	UMurderAtMidnightInventoryComponent* GetInventory() const { return Inventory; }
+
+	UMurderAtMidnightInteractableComponent* GetBodyHold() const { return BodyHold; }
+
+	bool IsRagdoll() const { return bDeadBodyApplied; }
 
 	/** Seconds before this mass is in the player's hand. */
 	float GetPickupDelay(float MassKg) const;
@@ -164,6 +203,9 @@ private:
 
 	float SavedMaxWalkSpeed = 0.0f;
 	bool bCarrySlowApplied = false;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UMurderAtMidnightInteractableComponent> BodyHold;
 
 };
 

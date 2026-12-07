@@ -147,12 +147,26 @@ void UMurderAtMidnightPhaseWidget::RefreshText()
 	}
 
 	const FString Agenda = MatchController ? MatchController->GetPrivateAgenda() : FString();
+	const FString Hint = MatchController ? MatchController->GetPrivateAgendaHint() : FString();
+	const bool bAgendaDone = MatchController && MatchController->IsAgendaComplete();
+	const bool bShowHint = !Hint.IsEmpty() && !bAgendaDone;
 	SetShown(AgendaText, !Agenda.IsEmpty());
 	if (AgendaText && !Agenda.IsEmpty())
 	{
-		AgendaText->SetText(FText::FromString(Agenda));
+		FString Shown = Agenda;
+		if (bShowHint && !AgendaHintText)
+		{
+			Shown += TEXT("\n\n") + Hint;
+		}
+		AgendaText->SetAutoWrapText(true);
+		AgendaText->SetText(FText::FromString(Shown));
 	}
-	SetShown(CompletedText, MatchController && MatchController->IsAgendaComplete());
+	SetShown(AgendaHintText, bShowHint);
+	if (AgendaHintText && bShowHint)
+	{
+		AgendaHintText->SetText(FText::FromString(Hint));
+	}
+	SetShown(CompletedText, bAgendaDone);
 
 	const bool bVoteOpen = MatchState && MatchState->bVoteOpen;
 	SetShown(VoteOpenText, bVoteOpen);

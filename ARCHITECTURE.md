@@ -1,8 +1,8 @@
 # Architecture
 
-Status: proposal. Nothing in this file has been built. No Unreal classes will be added until this proposal is approved.
+Status: stale proposal. The live identity is [PROJECT_VISION.md](PROJECT_VISION.md). This file was written for the archived manor-mystery design and does not describe the current code. Do not add classes from it unless the user asks.
 
-The design rules live in [GDD.md](GDD.md), version 0.4. This file says where those rules sit in Unreal Engine 5.
+The archived design is [Archive/GDD-v0.11-manor-murder-mystery.md](Archive/GDD-v0.11-manor-murder-mystery.md). This file said where those old rules would sit in Unreal Engine 5.
 
 ## Current project
 
@@ -193,7 +193,9 @@ Each client may know its own role, its own agenda, and, for the killer, the targ
 | Victim's memory of the attack | GameMode | That dead player's controller |
 | Phase, clock, vote, result | GameState | Everyone |
 | Alive, dead, or rat | PlayerState | Everyone |
-| Carried objects | Inventory component | Everyone |
+| Objects in the hands | Inventory component | Everyone |
+| The pocketed object | Inventory component | That player, until they draw it |
+| An object laid on the lounge rug | The object | Everyone |
 | Text inside a document | Server, then one RPC | The player who inspected it |
 | Host announcement | GameState or a multicast | Everyone |
 
@@ -229,7 +231,7 @@ Arrival, dinner, and garden are gatherings. Players can keep walking. The phase 
 
 The server checks wins in this order:
 
-1. Every agenda still in the match is complete. The guests win.
+1. Every guest's grand quest is complete. Clue quests do not count. The guests win.
 2. A vote is open and a majority of living players name the killer. The guests win. Any other ballot changes nothing and closes voting until the next gathering.
 3. At midnight, with three or more living players: a living target means the guests win. If every target is already dead, the server opens the vote. The killer wins only if that vote does not name them. Fewer than three living players do not take that vote.
 4. If a death or a disconnect leaves the killer and one guest, and that guest is still a target, the hunt starts. The guests win if the target is alive when the hunt timer ends. The killer wins by catching that target first.
@@ -269,9 +271,9 @@ Agenda definitions are data assets: a description, the completion rule id, the o
 These are not extra engines. Each one is a small C++ type we will need once, then reuse.
 
 1. Interaction. The pawn asks. The server traces. The actor responds. Pick up, drop, give, hide, inspect, and use all enter through this.
-2. Inventory. A replicated list of item ids on the pawn. The server is the only writer. Carried items are visible. The contents of a letter are sent only to the reader.
+2. Inventory. The server is the only writer. Hands replicate to everyone. The pocket replicates to its owner. The contents of a letter are sent only to the reader.
 3. Access. A door stores a lock id. The server looks for a matching key in an inventory.
-4. Evidence. The same world actors store a visible state, such as moved or stained. They do not store the killer's player id.
+4. Evidence. A world object stores a visible state, such as moved or stained, and whether it is on the lounge rug. The server stores who has it now. It does not store the killer's player id or a list of past holders. The rules are in [Systems/Evidence.md](Systems/Evidence.md).
 5. Agendas. Data assets plus server-side progress on the GameMode. Completion is a private message to the owner.
 6. Player records. The public half is the PlayerState. The private half stays on the GameMode and is copied to one controller.
 
