@@ -1,5 +1,9 @@
 # The Manor Voting System
 
+This system is not in the live game.
+
+
+
 Recommended prototype. It is not built, and it is not the locked vote in GDD section 4. [Match.md](Match.md) still describes the vote that is in the project.
 
 The server decides whether a meeting is open, who may accuse, who may vote, and whether anyone is eliminated. A client asks. Blueprint can show the lounge, the evidence, and the result. It does not decide them.

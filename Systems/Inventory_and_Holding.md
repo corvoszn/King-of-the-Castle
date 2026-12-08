@@ -10,11 +10,11 @@ Selecting a slot while nothing unstored is floating puts that slot's object in t
 
 E, with a stored object in hand and nothing valid under the crosshair, takes that object back out of its slot into telekinetic hold. The green outline clears. Pressing 1, 2, 3, or the wheel then stores it in the chosen slot. An empty slot takes it. A full slot exchanges, and the object that was there starts floating. A valid world use wins over taking an object out. A door is checked before anything is dropped. If the held object is the key the door needs, it stays in hand and the door uses it. If the interaction is valid and the held object is not required, the held object is dropped and then the interaction runs. An invalid target drops nothing. E on a living player does not hand them an object.
 
-G, released quickly, drops the held object back into the world and clears its slot. Holding G past Throw Hold Threshold, then releasing, throws it. A quest trophy cannot be dropped or thrown. The throw speeds stay on the character.
+E, while an object is floating and the crosshair is not on something else, drops it. Left click throws a floating object. A tap uses the short throw. Holding the click, then releasing, uses the long throw. A slotted object still comes out with E when the crosshair is empty. Left click on a slotted weapon is still the attack. A quest trophy cannot be dropped or thrown. The throw speeds stay on the character.
 
 Left click uses the object in the right hand. A weapon's use is the kill check, and only while that weapon is in the right hand. A floating weapon cannot kill. A decorative object does nothing. An empty hand punches. The punch does not damage anyone and is not a kill. Left click during telekinetic hold does not use the object and does not throw it. Right click zooms the local camera. It is not an inventory action.
 
-Middle mouse turns a floating object. Minus and equals move it closer and farther. The distance stays between that object's minimum and maximum. The server places the float from the carrier's view and it still stops against walls.
+Right mouse, held, turns a floating object. The mouse wheel moves it closer and farther while it is floating, and changes slots when nothing is floating. Minus and equals still change the distance. The distance stays between that object's minimum and maximum. The server holds it with a physics handle in front of the carrier's view, and the object still stops against walls.
 
 ## The quest slot
 
@@ -24,7 +24,7 @@ Q takes the quest item out into the right hand, the same way 1, 2, or 3 takes ou
 
 ## What other players see
 
-The three slots and the trophy are sent only to their owner. The object in the hand, and the object floating in front, are visible to everyone. A stored object that is not being held is hidden.
+The three slots and the trophy are sent only to their owner. A floating object is visible to everyone. An object stored in a slot is hidden and does not collide, including the one selected into the hand.
 
 The server decides a pickup, a store, an exchange, a drop, a throw, a use, and the trophy award. Clients ask.
 

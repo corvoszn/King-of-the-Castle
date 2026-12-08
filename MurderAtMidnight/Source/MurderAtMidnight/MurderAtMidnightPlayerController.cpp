@@ -6,7 +6,6 @@
 #include "Engine/LocalPlayer.h"
 #include "InputMappingContext.h"
 #include "MurderAtMidnightCameraManager.h"
-#include "MurderAtMidnightPhaseWidget.h"
 #include "MurderAtMidnightInventoryWidget.h"
 #include "MurderAtMidnightLobbyWidget.h"
 #include "MurderAtMidnightGameInstance.h"
@@ -302,7 +301,6 @@ void AMurderAtMidnightPlayerController::EnterMatchView()
 		return;
 	}
 
-	ShowPhaseWidget();
 	ShowInventoryWidget();
 	if (!bMenuView)
 	{
@@ -353,7 +351,6 @@ void AMurderAtMidnightPlayerController::ReceivedPlayer()
 		LobbyWidget->RefreshNow();
 	}
 
-	ServerRequestPrivateAgenda();
 	GetWorldTimerManager().SetTimer(VoiceTimer, this, &AMurderAtMidnightPlayerController::UpdateProximityVoice, 0.1f, true);
 }
 
@@ -503,23 +500,6 @@ void AMurderAtMidnightPlayerController::OnPossess(APawn* InPawn)
 	}
 }
 
-void AMurderAtMidnightPlayerController::ShowPhaseWidget()
-{
-	if (!IsLocalPlayerController() || PhaseWidget)
-	{
-		return;
-	}
-
-	const TSubclassOf<UMurderAtMidnightPhaseWidget> WidgetClass = PhaseWidgetClass
-		? PhaseWidgetClass
-		: TSubclassOf<UMurderAtMidnightPhaseWidget>(UMurderAtMidnightPhaseWidget::StaticClass());
-	PhaseWidget = CreateWidget<UMurderAtMidnightPhaseWidget>(this, WidgetClass);
-	if (PhaseWidget)
-	{
-		PhaseWidget->AddToViewport(1000);
-	}
-}
-
 void AMurderAtMidnightPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
@@ -619,6 +599,19 @@ void AMurderAtMidnightPlayerController::RequestReleaseHeld(bool bThrow)
 	ServerRequestReleaseHeld(bThrow, ViewRotation.Vector());
 }
 
+void AMurderAtMidnightPlayerController::RequestThrow(float HoldSeconds)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	FRotator ViewRotation = FRotator::ZeroRotator;
+	FVector ViewStart = FVector::ZeroVector;
+	GetPlayerViewPoint(ViewStart, ViewRotation);
+	ServerRequestThrow(HoldSeconds, ViewRotation.Vector());
+}
+
 void AMurderAtMidnightPlayerController::RequestUseHeld()
 {
 	if (!IsLocalController())
@@ -632,14 +625,6 @@ void AMurderAtMidnightPlayerController::RequestUseHeld()
 	ServerRequestUseHeld(ViewStart, ViewRotation.Vector());
 }
 
-void AMurderAtMidnightPlayerController::RequestToggleQuest()
-{
-	if (IsLocalController())
-	{
-		ServerRequestToggleQuest();
-	}
-}
-
 void AMurderAtMidnightPlayerController::RequestRotateHeld(float Yaw, float Pitch)
 {
 	if (!IsLocalController() || (FMath::IsNearlyZero(Yaw) && FMath::IsNearlyZero(Pitch)))
@@ -647,14 +632,7 @@ void AMurderAtMidnightPlayerController::RequestRotateHeld(float Yaw, float Pitch
 		return;
 	}
 
-	const double Now = FPlatformTime::Seconds();
-	if (LastRotateSentAt >= 0.0 && Now - LastRotateSentAt < 0.05)
-	{
-		return;
-	}
-
-	LastRotateSentAt = Now;
-	ServerRequestRotateHeld(FRotator(Pitch * 4.0f, Yaw * 4.0f, 0.0f));
+	ServerRequestRotateHeld(Yaw, Pitch);
 }
 
 void AMurderAtMidnightPlayerController::RequestAdjustDistance(float Delta)
@@ -663,49 +641,6 @@ void AMurderAtMidnightPlayerController::RequestAdjustDistance(float Delta)
 	{
 		ServerRequestAdjustDistance(Delta);
 	}
-}
-
-void AMurderAtMidnightPlayerController::RequestVote()
-{
-	if (!IsLocalController())
-	{
-		return;
-	}
-
-	ServerRequestVote();
-}
-
-void AMurderAtMidnightPlayerController::RequestSkipPhase()
-{
-	if (!IsLocalController())
-	{
-		return;
-	}
-
-	ServerRequestSkipPhase();
-}
-
-void AMurderAtMidnightPlayerController::TestAgenda(const FString& RowName)
-{
-	if (!IsLocalController())
-	{
-		return;
-	}
-
-	ServerRequestTestAgenda(RowName);
-}
-
-void AMurderAtMidnightPlayerController::RequestCastVote()
-{
-	if (!IsLocalController())
-	{
-		return;
-	}
-
-	FVector ViewStart = FVector::ZeroVector;
-	FRotator ViewRotation = FRotator::ZeroRotator;
-	GetPlayerViewPoint(ViewStart, ViewRotation);
-	ServerRequestCastVote(ViewStart, ViewRotation.Vector());
 }
 
 bool AMurderAtMidnightPlayerController::IsDead() const
@@ -896,6 +831,8 @@ void AMurderAtMidnightPlayerController::ServerRequestUse_Implementation(FVector 
 		}
 		else if (UMurderAtMidnightInteractableComponent* Interactable = Hit.GetActor()->FindComponentByClass<UMurderAtMidnightInteractableComponent>())
 		{
+			if (Interactable != Held)
+			{
 			FString Message;
 			if (Interactable->CanBeCarried())
 			{
@@ -914,10 +851,24 @@ void AMurderAtMidnightPlayerController::ServerRequestUse_Implementation(FVector 
 			Interactable->ServerInteract(Self, Message);
 			ClientInteractMessage(Message);
 			return;
+			}
 		}
 	}
 
 	FString Message;
+	if (Inventory->IsHeldTelekinetic() && Held && !Held->IsQuestTrophy())
+	{
+		const FVector Aim = ViewAim.GetSafeNormal2D();
+		FVector DropLocation = Self->GetActorLocation() + Aim * 120.0f;
+		if (const UCapsuleComponent* Capsule = Self->GetCapsuleComponent())
+		{
+			DropLocation.Z = Self->GetActorLocation().Z - Capsule->GetScaledCapsuleHalfHeight() + 36.0f;
+		}
+		Inventory->DropHeld(Self, DropLocation, Message);
+		ClientInteractMessage(Message);
+		return;
+	}
+
 	if (!Inventory->UnstoreHeld(Self, Message))
 	{
 		const bool bQuest = Inventory->IsShowingQuest() || (Held && Held->IsQuestTrophy());
@@ -998,6 +949,21 @@ void AMurderAtMidnightPlayerController::ServerRequestReleaseHeld_Implementation(
 	ClientInteractMessage(Message);
 }
 
+void AMurderAtMidnightPlayerController::ServerRequestThrow_Implementation(float HoldSeconds, FVector ViewAim)
+{
+	AMurderAtMidnightCharacter* Self = Cast<AMurderAtMidnightCharacter>(GetPawn());
+	UMurderAtMidnightInventoryComponent* Inventory = Self ? Self->GetInventory() : nullptr;
+	if (!Self || !Inventory || IsDead())
+	{
+		ClientInteractMessage(TEXT("The server refused that."));
+		return;
+	}
+
+	FString Message;
+	Inventory->ThrowHeld(Self, ViewAim, FMath::Max(0.0f, HoldSeconds), Message);
+	ClientInteractMessage(Message);
+}
+
 void AMurderAtMidnightPlayerController::ServerRequestUseHeld_Implementation(FVector ViewStart, FVector ViewAim)
 {
 	AMurderAtMidnightCharacter* Self = Cast<AMurderAtMidnightCharacter>(GetPawn());
@@ -1028,21 +994,7 @@ void AMurderAtMidnightPlayerController::ServerRequestUseHeld_Implementation(FVec
 	}
 }
 
-void AMurderAtMidnightPlayerController::ServerRequestToggleQuest_Implementation()
-{
-	AMurderAtMidnightCharacter* Self = Cast<AMurderAtMidnightCharacter>(GetPawn());
-	if (!Self || IsDead() || !Self->GetInventory())
-	{
-		ClientInteractMessage(TEXT("The server refused that."));
-		return;
-	}
-
-	FString Message;
-	Self->GetInventory()->ToggleQuestTrophy(Self, Message);
-	ClientInteractMessage(Message);
-}
-
-void AMurderAtMidnightPlayerController::ServerRequestRotateHeld_Implementation(FRotator Delta)
+void AMurderAtMidnightPlayerController::ServerRequestRotateHeld_Implementation(float Yaw, float Pitch)
 {
 	AMurderAtMidnightCharacter* Self = Cast<AMurderAtMidnightCharacter>(GetPawn());
 	UMurderAtMidnightInventoryComponent* Inventory = Self ? Self->GetInventory() : nullptr;
@@ -1052,7 +1004,7 @@ void AMurderAtMidnightPlayerController::ServerRequestRotateHeld_Implementation(F
 		return;
 	}
 
-	Held->AddHoldRotation(Delta);
+	Held->AddHoldRotation(Yaw, Pitch);
 }
 
 void AMurderAtMidnightPlayerController::ServerRequestAdjustDistance_Implementation(float Delta)
@@ -1136,28 +1088,6 @@ void AMurderAtMidnightPlayerController::ServerRequestKill_Implementation(FVector
 	}
 	UE_LOG(LogMurderAtMidnight, Log, TEXT("A kill was requested."));
 	ClientInteractMessage(Message);
-}
-
-void AMurderAtMidnightPlayerController::ServerRequestSkipPhase_Implementation()
-{
-	AMurderAtMidnightGameMode* MatchMode = GetWorld() ? GetWorld()->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr;
-	if (!MatchMode)
-	{
-		return;
-	}
-
-	MatchMode->SkipToNextPhase();
-}
-
-void AMurderAtMidnightPlayerController::ServerRequestTestAgenda_Implementation(const FString& RowName)
-{
-	AMurderAtMidnightGameMode* MatchMode = GetWorld() ? GetWorld()->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr;
-	if (!MatchMode)
-	{
-		return;
-	}
-
-	MatchMode->SetTestAgenda(this, RowName);
 }
 
 void AMurderAtMidnightPlayerController::ServerRequestStartEvening_Implementation()
@@ -1249,57 +1179,6 @@ void AMurderAtMidnightPlayerController::ServerSimulateLeave_Implementation()
 	}
 }
 
-void AMurderAtMidnightPlayerController::ServerRequestVote_Implementation()
-{
-	AMurderAtMidnightGameMode* MatchMode = GetWorld() ? GetWorld()->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr;
-	if (!MatchMode || IsDead())
-	{
-		ClientInteractMessage(TEXT("The server refused that."));
-		return;
-	}
-
-	FString Message;
-	MatchMode->TryCallVote(this, Message);
-	ClientInteractMessage(Message);
-}
-
-void AMurderAtMidnightPlayerController::ServerRequestCastVote_Implementation(FVector ViewStart, FVector ViewAim)
-{
-	AMurderAtMidnightGameMode* MatchMode = GetWorld() ? GetWorld()->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr;
-	if (!MatchMode || IsDead())
-	{
-		ClientInteractMessage(TEXT("The server refused that."));
-		return;
-	}
-
-	FHitResult Hit;
-	AMurderAtMidnightPlayerController* Accused = nullptr;
-	if (TraceAlongView(ViewStart, ViewAim, Hit) && Hit.GetActor())
-	{
-		if (AMurderAtMidnightCharacter* Other = Cast<AMurderAtMidnightCharacter>(Hit.GetActor()))
-		{
-			Accused = Cast<AMurderAtMidnightPlayerController>(Other->GetController());
-		}
-	}
-
-	FString Message;
-	if (!Accused)
-	{
-		Message = TEXT("Look at a living player.");
-	}
-	else
-	{
-		MatchMode->TryCastVote(this, Accused, Message);
-	}
-
-	ClientInteractMessage(Message);
-}
-
-void AMurderAtMidnightPlayerController::ClientReceiveVoteChoice_Implementation(const FString& Line)
-{
-	VoteChoice = Line;
-}
-
 void AMurderAtMidnightPlayerController::ClientInteractMessage_Implementation(const FString& Message)
 {
 	LastInteractMessage = Message;
@@ -1307,31 +1186,6 @@ void AMurderAtMidnightPlayerController::ClientInteractMessage_Implementation(con
 	{
 		GEngine->AddOnScreenDebugMessage(INDEX_NONE, 2.0f, FColor::White, Message);
 	}
-}
-
-void AMurderAtMidnightPlayerController::ServerRequestPrivateAgenda_Implementation()
-{
-	UWorld* World = GetWorld();
-	AMurderAtMidnightGameMode* MatchMode = World ? World->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr;
-	if (MatchMode)
-	{
-		MatchMode->SendPrivateAgenda(this);
-		MatchMode->SendPrivateRole(this);
-	}
-}
-
-void AMurderAtMidnightPlayerController::ClientReceiveAgendaState_Implementation(const FString& AgendaText, bool bInComplete, const FString& Hint)
-{
-	PrivateAgenda = AgendaText;
-	bAgendaComplete = bInComplete;
-	PrivateAgendaHint = Hint;
-}
-
-void AMurderAtMidnightPlayerController::ClientReceiveRole_Implementation(bool bInIsKiller, const FString& InTargetNames)
-{
-	bRoleReceived = true;
-	bIsKiller = bInIsKiller;
-	TargetNames = InTargetNames;
 }
 
 bool AMurderAtMidnightPlayerController::ShouldUseTouchControls() const

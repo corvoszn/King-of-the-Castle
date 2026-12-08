@@ -1,17 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MurderAtMidnightInteractableComponent.h"
+#include "PhysicsEngine/PhysicsHandleComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/OverlapResult.h"
-#include "EngineUtils.h"
 #include "MurderAtMidnightCharacter.h"
-#include "MurderAtMidnightGameMode.h"
 #include "MurderAtMidnightInventoryComponent.h"
-#include "MurderAtMidnightPlaceVolume.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MurderAtMidnightPlayerController.h"
 #include "Net/UnrealNetwork.h"
@@ -138,13 +136,8 @@ bool UMurderAtMidnightInteractableComponent::ServerInteract(AMurderAtMidnightCha
 
 	if (Kind == EMurderAtMidnightInteractKind::Quest)
 	{
-		if (bQuestTrophy)
-		{
-			OutMessage = TEXT("The server refused that.");
-			return false;
-		}
-
-		return Inventory->AcquireQuestItem(Who, this, OutMessage);
+		OutMessage = TEXT("The server refused that.");
+		return false;
 	}
 
 	if (Kind == EMurderAtMidnightInteractKind::Pickup || Kind == EMurderAtMidnightInteractKind::Weapon)
@@ -248,11 +241,9 @@ bool UMurderAtMidnightInteractableComponent::ServerDrop(AMurderAtMidnightCharact
 	{
 		Body->SetGenerateOverlapEvents(true);
 	}
-	ReportPlacement(Who, HeldPoint);
 	if (bPlaceAtDrop)
 	{
 		ReleaseAt(WorldLocation);
-		ReportPlacement(Who, WorldLocation);
 	}
 	ApplyVisual();
 	OwnerActor->ForceNetUpdate();
@@ -293,7 +284,6 @@ bool UMurderAtMidnightInteractableComponent::ServerThrow(AMurderAtMidnightCharac
 	{
 		Body->SetGenerateOverlapEvents(true);
 	}
-	ReportPlacement(Who, OwnerActor->GetActorLocation());
 	ReleaseThrown(Who, Direction * Speed);
 	Carrier = nullptr;
 	bCarried = false;
@@ -341,30 +331,6 @@ void UMurderAtMidnightInteractableComponent::AttachToCarrier()
 	OwnerActor->AttachToComponent(Camera, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
 	OwnerActor->SetActorRelativeLocation(Offset);
 	OwnerActor->SetActorRelativeRotation(FRotator::ZeroRotator);
-}
-
-void UMurderAtMidnightInteractableComponent::ReportPlacement(AMurderAtMidnightCharacter* Who, const FVector& Point) const
-{
-	if (!Who || ItemId.IsNone())
-	{
-		return;
-	}
-
-	AMurderAtMidnightPlayerController* Controller = Cast<AMurderAtMidnightPlayerController>(Who->GetController());
-	UWorld* World = GetWorld();
-	AMurderAtMidnightGameMode* MatchMode = World ? World->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr;
-	if (!Controller || !MatchMode)
-	{
-		return;
-	}
-
-	for (TActorIterator<AMurderAtMidnightPlaceVolume> It(World); It; ++It)
-	{
-		if (It->ContainsPoint(Point))
-		{
-			MatchMode->NotifyItemPlaced(Controller, ItemId, It->GetPlaceId());
-		}
-	}
 }
 
 void UMurderAtMidnightInteractableComponent::ReleaseAt(const FVector& WorldLocation)
@@ -443,7 +409,7 @@ FVector UMurderAtMidnightInteractableComponent::GetHoldPoint() const
 
 	return Camera->GetComponentLocation()
 		+ Camera->GetForwardVector() * CurrentHoldDistance
-		+ Camera->GetUpVector() * HoldHeight;
+		+ Camera->GetUpVector() * Carrier->GetHoldHeight();
 }
 
 FRotator UMurderAtMidnightInteractableComponent::GetHoldRotation() const
@@ -752,6 +718,7 @@ void UMurderAtMidnightInteractableComponent::StartHold(AMurderAtMidnightCharacte
 
 	bHoldPending = false;
 	bSettlingDrop = false;
+	ReleasePhysicsHold();
 
 	if (IsRagdollBody())
 	{
@@ -807,7 +774,7 @@ void UMurderAtMidnightInteractableComponent::StartHold(AMurderAtMidnightCharacte
 
 	for (UPrimitiveComponent* Part : Parts)
 	{
-		if (Part && Part->IsSimulatingPhysics())
+		if (Part && Part != Root && Part->IsSimulatingPhysics())
 		{
 			Part->SetPhysicsLinearVelocity(FVector::ZeroVector);
 			Part->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
@@ -819,26 +786,133 @@ void UMurderAtMidnightInteractableComponent::StartHold(AMurderAtMidnightCharacte
 
 	if (IsInHand())
 	{
+		if (Root->IsSimulatingPhysics())
+		{
+			Root->SetPhysicsLinearVelocity(FVector::ZeroVector);
+			Root->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+			Root->SetSimulatePhysics(false);
+		}
 		ApplyHandAttachment();
 		SetComponentTickEnabled(false);
 		OwnerActor->ForceNetUpdate();
 		return;
 	}
 
-	if (const UCameraComponent* Camera = Who->GetFirstPersonCameraComponent())
-	{
-		HoldRelativeRotation = (Camera->GetComponentQuat().Inverse() * OwnerActor->GetActorQuat()).Rotator();
-	}
-
 	Who->ApplyCarryMass(CarryMass);
 	bHeldInView = true;
-	PlaceAtHold();
+	if (!GrabWithPhysics(Who, Root))
+	{
+		if (const UCameraComponent* Camera = Who->GetFirstPersonCameraComponent())
+		{
+			HoldRelativeRotation = (Camera->GetComponentQuat().Inverse() * OwnerActor->GetActorQuat()).Rotator();
+		}
+		if (Root->IsSimulatingPhysics())
+		{
+			Root->SetPhysicsLinearVelocity(FVector::ZeroVector);
+			Root->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+			Root->SetSimulatePhysics(false);
+		}
+		PlaceAtHold();
+	}
 	SetComponentTickEnabled(true);
 	OwnerActor->ForceNetUpdate();
 }
 
+void UMurderAtMidnightInteractableComponent::ReleasePhysicsHold()
+{
+	bPhysicsHeld = false;
+	PendingYaw = 0.0f;
+	PendingPitch = 0.0f;
+	if (!Carrier)
+	{
+		return;
+	}
+
+	if (UPhysicsHandleComponent* Handle = Carrier->GetPhysicsHandle())
+	{
+		if (Handle->GetGrabbedComponent() && Handle->GetGrabbedComponent()->GetOwner() == GetOwner())
+		{
+			Handle->ReleaseComponent();
+		}
+	}
+}
+
+bool UMurderAtMidnightInteractableComponent::GrabWithPhysics(AMurderAtMidnightCharacter* Who, UPrimitiveComponent* Body)
+{
+	UPhysicsHandleComponent* Handle = Who ? Who->GetPhysicsHandle() : nullptr;
+	if (!Who || !Body || !Handle || IsRagdollBody())
+	{
+		return false;
+	}
+
+	ReleasePhysicsHold();
+	if (!Body->IsSimulatingPhysics())
+	{
+		Body->SetSimulatePhysics(true);
+	}
+	if (!Body->IsSimulatingPhysics())
+	{
+		return false;
+	}
+
+	Handle->bSoftLinearConstraint = true;
+	Handle->bSoftAngularConstraint = true;
+	Handle->bInterpolateTarget = false;
+	Handle->SetLinearStiffness(HoldLinearStiffness);
+	Handle->SetLinearDamping(HoldLinearDamping);
+	Handle->SetAngularStiffness(HoldAngularStiffness);
+	Handle->SetAngularDamping(HoldAngularDamping);
+
+	DesiredHoldRotation = Body->GetComponentQuat();
+	SmoothedHoldRotation = DesiredHoldRotation;
+	Handle->GrabComponentAtLocationWithRotation(Body, NAME_None, Body->GetComponentLocation(), Body->GetComponentRotation());
+	bPhysicsHeld = Handle->GetGrabbedComponent() == Body;
+	bRestorePhysicsOnDrop = bPhysicsHeld || bRestorePhysicsOnDrop;
+	return bPhysicsHeld;
+}
+
+void UMurderAtMidnightInteractableComponent::UpdatePhysicsHold(float DeltaTime)
+{
+	if (!bPhysicsHeld || !Carrier || DeltaTime <= 0.0f)
+	{
+		return;
+	}
+
+	UPhysicsHandleComponent* Handle = Carrier->GetPhysicsHandle();
+	if (!Handle || !Handle->GetGrabbedComponent())
+	{
+		return;
+	}
+
+	if (bAllowPhysicalRotation && (!FMath::IsNearlyZero(PendingYaw) || !FMath::IsNearlyZero(PendingPitch)))
+	{
+		const UCameraComponent* Camera = Carrier->GetFirstPersonCameraComponent();
+		if (Camera)
+		{
+			float Yaw = PendingYaw;
+			float Pitch = PendingPitch;
+			const float Requested = FMath::Sqrt(Yaw * Yaw + Pitch * Pitch);
+			const float MaxStep = FMath::Max(MaxAngularVelocity, 1.0f) * DeltaTime;
+			if (Requested > MaxStep)
+			{
+				const float Scale = MaxStep / Requested;
+				Yaw *= Scale;
+				Pitch *= Scale;
+			}
+			const FVector Up = Camera->GetUpVector();
+			const FVector Right = Camera->GetRightVector();
+			DesiredHoldRotation = FQuat(Up, FMath::DegreesToRadians(Yaw)) * FQuat(Right, FMath::DegreesToRadians(Pitch)) * DesiredHoldRotation;
+		}
+		PendingYaw = 0.0f;
+		PendingPitch = 0.0f;
+	}
+
+	Handle->SetTargetLocationAndRotation(GetHoldPoint(), DesiredHoldRotation.Rotator());
+}
+
 void UMurderAtMidnightInteractableComponent::StopHold(AMurderAtMidnightCharacter* Who)
 {
+	ReleasePhysicsHold();
 	const bool bWasInFront = bHeldInView;
 	bHoldPending = false;
 	bHeldInView = false;
@@ -901,6 +975,7 @@ void UMurderAtMidnightInteractableComponent::StopHold(AMurderAtMidnightCharacter
 
 void UMurderAtMidnightInteractableComponent::ReleaseThrown(AMurderAtMidnightCharacter* Who, const FVector& Velocity)
 {
+	ReleasePhysicsHold();
 	const bool bWasInFront = bHeldInView;
 	bHoldPending = false;
 	bHeldInView = false;
@@ -1014,10 +1089,6 @@ void UMurderAtMidnightInteractableComponent::TickComponent(float DeltaTime, ELev
 			return;
 		}
 
-		if (bHeldInView && Carrier && Carrier->IsLocallyControlled())
-		{
-			PlaceAtHold();
-		}
 		return;
 	}
 
@@ -1066,6 +1137,12 @@ void UMurderAtMidnightInteractableComponent::TickComponent(float DeltaTime, ELev
 		return;
 	}
 
+	if (bPhysicsHeld)
+	{
+		UpdatePhysicsHold(DeltaTime);
+		return;
+	}
+
 	PlaceAtHold();
 }
 
@@ -1109,16 +1186,15 @@ void UMurderAtMidnightInteractableComponent::UseItem_Implementation(AMurderAtMid
 {
 }
 
-void UMurderAtMidnightInteractableComponent::AddHoldRotation(const FRotator& Delta)
+void UMurderAtMidnightInteractableComponent::AddHoldRotation(float Yaw, float Pitch)
 {
-	AActor* OwnerActor = GetOwner();
-	if (!OwnerActor || !OwnerActor->HasAuthority() || !IsTelekinetic())
+	if (!GetOwner() || !GetOwner()->HasAuthority() || !IsTelekinetic() || !bAllowPhysicalRotation || !bPhysicsHeld)
 	{
 		return;
 	}
 
-	HoldRelativeRotation += Delta;
-	OwnerActor->ForceNetUpdate();
+	PendingYaw += Yaw * RotationSensitivity;
+	PendingPitch += Pitch * RotationSensitivity;
 }
 
 void UMurderAtMidnightInteractableComponent::AddHoldDistance(float Delta)
@@ -1129,7 +1205,12 @@ void UMurderAtMidnightInteractableComponent::AddHoldDistance(float Delta)
 		return;
 	}
 
-	CurrentHoldDistance = FMath::Clamp(CurrentHoldDistance + Delta, MinHoldDistance, MaxHoldDistance);
+	if (!Carrier)
+	{
+		return;
+	}
+
+	CurrentHoldDistance = FMath::Clamp(CurrentHoldDistance + Delta, Carrier->GetMinHoldDistance(), Carrier->GetMaxHoldDistance());
 	OwnerActor->ForceNetUpdate();
 }
 
@@ -1151,7 +1232,7 @@ void UMurderAtMidnightInteractableComponent::BeginTelekineticHold(AMurderAtMidni
 	bCarried = true;
 	bWasReleased = false;
 	CarrySlot = EMurderAtMidnightCarrySlot::Telekinetic;
-	CurrentHoldDistance = FMath::Clamp(CurrentHoldDistance > 0.0f ? CurrentHoldDistance : HoldDistance, MinHoldDistance, MaxHoldDistance);
+	CurrentHoldDistance = FMath::Clamp(Who->GetHoldDistance(), Who->GetMinHoldDistance(), Who->GetMaxHoldDistance());
 	CarryMass = 0.0f;
 	if (UPrimitiveComponent* Root = Cast<UPrimitiveComponent>(OwnerActor->GetRootComponent()))
 	{
@@ -1214,6 +1295,7 @@ void UMurderAtMidnightInteractableComponent::HideForInventory(AMurderAtMidnightC
 		return;
 	}
 
+	ReleasePhysicsHold();
 	bHoldPending = false;
 	bPendingHand = false;
 	bHeldInView = false;
@@ -1266,21 +1348,23 @@ void UMurderAtMidnightInteractableComponent::ApplyHandAttachment()
 		return;
 	}
 
-	const FName SocketName(TEXT("hand_r"));
-	if (BodyMesh->DoesSocketExist(SocketName))
+	TInlineComponentArray<UPrimitiveComponent*> Parts;
+	OwnerActor->GetComponents(Parts);
+	for (UPrimitiveComponent* Part : Parts)
 	{
-		OwnerActor->AttachToComponent(BodyMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale, SocketName);
-		OwnerActor->SetActorRelativeLocation(HandOffset);
-	}
-	else
-	{
-		OwnerActor->AttachToComponent(BodyMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
-		OwnerActor->SetActorRelativeLocation(FVector(8.0f, 12.0f, 4.0f) + HandOffset);
+		if (Part && Part->IsSimulatingPhysics())
+		{
+			Part->SetPhysicsLinearVelocity(FVector::ZeroVector);
+			Part->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+			Part->SetSimulatePhysics(false);
+		}
 	}
 
-	OwnerActor->SetActorRelativeRotation(HandRotation);
-	OwnerActor->SetActorHiddenInGame(false);
-	OwnerActor->SetActorEnableCollision(true);
+	OwnerActor->AttachToComponent(BodyMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+	OwnerActor->SetActorRelativeLocation(FVector::ZeroVector);
+	OwnerActor->SetActorRelativeRotation(FRotator::ZeroRotator);
+	OwnerActor->SetActorHiddenInGame(true);
+	OwnerActor->SetActorEnableCollision(false);
 }
 
 void UMurderAtMidnightInteractableComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const

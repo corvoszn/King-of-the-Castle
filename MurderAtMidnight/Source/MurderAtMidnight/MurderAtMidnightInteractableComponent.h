@@ -61,8 +61,8 @@ public:
 	/** Server only. Hide a stored object. Other players do not see it. */
 	void HideForInventory(AMurderAtMidnightCharacter* Who);
 
-	/** Server only. Add yaw, pitch, and roll while it is floating. */
-	void AddHoldRotation(const FRotator& Delta);
+	/** Server only. Queue a camera-relative yaw and pitch while it is floating. Roll is not applied. */
+	void AddHoldRotation(float Yaw, float Pitch);
 
 	/** Server only. Change the float distance, clamped to the object's limits. */
 	void AddHoldDistance(float Delta);
@@ -78,6 +78,7 @@ public:
 	bool IsOpen() const { return bOpen; }
 	bool IsHoldPending() const { return bHoldPending; }
 	bool IsHeldInView() const { return bHeldInView; }
+	bool IsPhysicsHeld() const { return bPhysicsHeld; }
 	bool CanBeCarried() const
 	{
 		return !bQuestTrophy && (Kind == EMurderAtMidnightInteractKind::Pickup
@@ -118,14 +119,6 @@ protected:
 	void OnRep_State();
 
 private:
-	/** Centimetres in front of the view. The held object is placed here. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hold", meta = (AllowPrivateAccess = "true", ClampMin = "0"))
-	float HoldDistance = 80.0f;
-
-	/** Centimetres above or below the view. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hold", meta = (AllowPrivateAccess = "true"))
-	float HoldHeight = -15.0f;
-
 	/** Push applied to a loose object this one is pressed against. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hold", meta = (AllowPrivateAccess = "true", ClampMin = "0"))
 	float BumpForce = 20000.0f;
@@ -144,11 +137,36 @@ private:
 	UPROPERTY(EditAnywhere, Category = "Hold")
 	FRotator HandRotation = FRotator::ZeroRotator;
 
-	UPROPERTY(EditAnywhere, Category = "Hold", meta = (ClampMin = "20"))
-	float MinHoldDistance = 40.0f;
+	/** When false, right mouse does not turn this object. The hold still keeps the rotation it had when grabbed. */
+	UPROPERTY(EditAnywhere, Category = "Hold|Rotation")
+	bool bAllowPhysicalRotation = true;
 
-	UPROPERTY(EditAnywhere, Category = "Hold", meta = (ClampMin = "40"))
-	float MaxHoldDistance = 180.0f;
+	/** Degrees applied per unit of mouse movement. */
+	UPROPERTY(EditAnywhere, Category = "Hold|Rotation", meta = (ClampMin = "0"))
+	float RotationSensitivity = 6.0f;
+
+	/** How quickly the constraint target follows the requested rotation. */
+	UPROPERTY(EditAnywhere, Category = "Hold|Rotation", meta = (ClampMin = "0"))
+	float RotationSmoothing = 8.0f;
+
+	/** Fastest this object may turn while held, in degrees per second. Extra mouse movement past this is ignored. */
+	UPROPERTY(EditAnywhere, Category = "Hold|Rotation", meta = (ClampMin = "1", DisplayName = "Rotation Speed"))
+	float MaxAngularVelocity = 540.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Hold|Physics", meta = (ClampMin = "0"))
+	float HoldLinearStiffness = 8000.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Hold|Physics", meta = (ClampMin = "0"))
+	float HoldLinearDamping = 1200.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Hold|Physics", meta = (ClampMin = "0"))
+	float HoldAngularStiffness = 12000.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Hold|Physics", meta = (ClampMin = "0"))
+	float HoldAngularDamping = 1500.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Hold|Physics", meta = (ClampMin = "0"))
+	float HoldInterpolationSpeed = 12.0f;
 
 	/** When false, 1, 2, and 3 will not store this object. A body leaves this off. */
 	UPROPERTY(EditAnywhere, Category = "Interact")
@@ -161,7 +179,7 @@ private:
 
 	/** Replicated float distance. Everyone sees the same hold. */
 	UPROPERTY(Replicated)
-	float CurrentHoldDistance = 80.0f;
+	float CurrentHoldDistance = 55.0f;
 
 	/** This object's own name. A quest condition acquires this id. Salt for the stew. Leave the cabinet key as CabinetKey. */
 	UPROPERTY(EditAnywhere, Category = "Interact")
@@ -201,12 +219,14 @@ private:
 
 	void AttachToCarrier();
 	void ReleaseAt(const FVector& WorldLocation);
-	void ReportPlacement(AMurderAtMidnightCharacter* Who, const FVector& Point) const;
 	void ApplyVisual() const;
 	void StartHold(AMurderAtMidnightCharacter* Who);
 	void StopHold(AMurderAtMidnightCharacter* Who);
 	void ReleaseThrown(AMurderAtMidnightCharacter* Who, const FVector& Velocity);
 	void PlaceAtHold();
+	void ReleasePhysicsHold();
+	void UpdatePhysicsHold(float DeltaTime);
+	bool GrabWithPhysics(AMurderAtMidnightCharacter* Who, UPrimitiveComponent* Body);
 	void MoveClearOfWorld(const FVector& Desired);
 	void LeaveTheHolder(AMurderAtMidnightCharacter* Who);
 	void StopCarriedMotion(UPrimitiveComponent* Body) const;
@@ -235,6 +255,11 @@ private:
 	float HoldPendingUntil = 0.0f;
 	float CarryMass = 0.0f;
 	bool bRestorePhysicsOnDrop = false;
+	bool bPhysicsHeld = false;
+	float PendingYaw = 0.0f;
+	float PendingPitch = 0.0f;
+	FQuat DesiredHoldRotation = FQuat::Identity;
+	FQuat SmoothedHoldRotation = FQuat::Identity;
 
 	/** Server only. This object was simulating when it was loose, so a later drop turns simulation back on. */
 	bool bLoosePhysics = false;

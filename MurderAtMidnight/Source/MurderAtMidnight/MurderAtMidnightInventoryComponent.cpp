@@ -2,7 +2,6 @@
 
 #include "MurderAtMidnightInventoryComponent.h"
 #include "MurderAtMidnightCharacter.h"
-#include "MurderAtMidnightGameMode.h"
 #include "MurderAtMidnightInteractableComponent.h"
 #include "MurderAtMidnightPlayerController.h"
 #include "Components/CapsuleComponent.h"
@@ -197,17 +196,6 @@ bool UMurderAtMidnightInventoryComponent::AcquireWorldObject(AMurderAtMidnightCh
 	Object->BeginTelekineticHold(Who);
 	BroadcastChange();
 
-	if (!Object->GetItemId().IsNone())
-	{
-		if (AMurderAtMidnightGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr)
-		{
-			if (AMurderAtMidnightPlayerController* Controller = Cast<AMurderAtMidnightPlayerController>(Who->GetController()))
-			{
-				Mode->NotifyItemAcquired(Controller, Object->GetItemId());
-			}
-		}
-	}
-
 	OutMessage = Object->IsRagdollBody() ? TEXT("You picked up the body.") : TEXT("You picked it up.");
 	return true;
 }
@@ -236,17 +224,6 @@ bool UMurderAtMidnightInventoryComponent::AcquireQuestItem(AMurderAtMidnightChar
 	Object->MarkQuestTrophy();
 	Object->HideForInventory(Who);
 	BroadcastChange();
-
-	if (!Object->GetItemId().IsNone())
-	{
-		if (AMurderAtMidnightGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr)
-		{
-			if (AMurderAtMidnightPlayerController* Controller = Cast<AMurderAtMidnightPlayerController>(Who->GetController()))
-			{
-				Mode->NotifyItemAcquired(Controller, Object->GetItemId());
-			}
-		}
-	}
 
 	OutMessage = TEXT("You took the quest item.");
 	return true;

@@ -19,8 +19,7 @@ public class MurderAtMidnight : ModuleRules
 			"GameplayStateTreeModule",
 			"UMG",
 			"Slate",
-			"SlateCore",
-			"AssetRegistry"
+			"SlateCore"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {

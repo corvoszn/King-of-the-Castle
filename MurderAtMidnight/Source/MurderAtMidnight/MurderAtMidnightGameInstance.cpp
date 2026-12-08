@@ -33,7 +33,7 @@ void UMurderAtMidnightGameInstance::SetAwaitingLobby(bool bAwaiting)
 void UMurderAtMidnightGameInstance::NotifyLocalPlayerReady(UWorld* World)
 {
 	const AMurderAtMidnightGameState* MatchState = World ? World->GetGameState<AMurderAtMidnightGameState>() : nullptr;
-	if (MatchState && MatchState->Phase != EMurderAtMidnightPhase::WaitingForPlayers)
+	if (MatchState && MatchState->bSessionStarted)
 	{
 		FrontState = EMurderAtMidnightFrontState::InMatch;
 		bAwaitingLobby = false;

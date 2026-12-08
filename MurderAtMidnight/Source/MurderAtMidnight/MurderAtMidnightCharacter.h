@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
 #include "Logging/LogMacros.h"
+#include "PhysicsEngine/PhysicsHandleComponent.h"
 #include "MurderAtMidnightInventoryComponent.h"
 #include "MurderAtMidnightCharacter.generated.h"
 
@@ -85,21 +86,19 @@ protected:
 	void UsePressed();
 	void DropPressed();
 	void DropReleased();
-	void KillPressed();
 	void PrimaryClickPressed();
+	void PrimaryClickReleased();
 	void SecondaryClickPressed();
+	void SecondaryClickReleased();
 	void SelectSlotOne();
 	void SelectSlotTwo();
 	void SelectSlotThree();
 	void CycleSlotUp();
 	void CycleSlotDown();
-	void QuestPressed();
 	void RotateHeldPressed();
 	void RotateHeldReleased();
 	void DistanceCloser();
 	void DistanceFarther();
-	void VotePressed();
-	void SkipPhasePressed();
 
 public:
 
@@ -120,7 +119,8 @@ private:
 	bool bZoomed = false;
 	bool bZoomSaved = false;
 	float SavedFieldOfView = 70.0f;
-	double DropPressedAt = -1.0;
+	double ThrowPressedAt = -1.0;
+	bool bThrowClickHeld = false;
 
 protected:
 
@@ -128,10 +128,6 @@ protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* InputComponent) override;
-
-	/** Holding G at least this long, then releasing, throws. A shorter press drops. */
-	UPROPERTY(EditAnywhere, Category = "Throw", meta = (ClampMin = "0.05"))
-	float ThrowHoldThreshold = 0.25f;
 
 	/** Right-click field of view. The normal view is whatever the camera already uses. */
 	UPROPERTY(EditAnywhere, Category = "Zoom", meta = (ClampMin = "10", ClampMax = "90"))
@@ -147,6 +143,8 @@ public:
 	UCameraComponent* GetFirstPersonCameraComponent() const { return FirstPersonCameraComponent; }
 
 	UMurderAtMidnightInventoryComponent* GetInventory() const { return Inventory; }
+
+	UPhysicsHandleComponent* GetPhysicsHandle() const { return PhysicsHandle; }
 
 	UMurderAtMidnightInteractableComponent* GetBodyHold() const { return BodyHold; }
 
@@ -164,7 +162,30 @@ public:
 	/** Put the walk speed back. The server calls this. */
 	void ClearCarryMass();
 
+	/** Centimetres in front of the view where a floating object starts. */
+	float GetHoldDistance() const { return HoldDistance; }
+
+	/** Centimetres above or below the view. Negative sits the object toward the chest. */
+	float GetHoldHeight() const { return HoldHeight; }
+
+	float GetMinHoldDistance() const { return MinHoldDistance; }
+	float GetMaxHoldDistance() const { return MaxHoldDistance; }
+
 private:
+	/** Centimetres in front of the view. Every floating object starts here. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hold", meta = (AllowPrivateAccess = "true", ClampMin = "0"))
+	float HoldDistance = 55.0f;
+
+	/** Centimetres above or below the view. Negative sits the object toward the chest. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hold", meta = (AllowPrivateAccess = "true"))
+	float HoldHeight = -35.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hold", meta = (AllowPrivateAccess = "true", ClampMin = "20"))
+	float MinHoldDistance = 40.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hold", meta = (AllowPrivateAccess = "true", ClampMin = "40"))
+	float MaxHoldDistance = 180.0f;
+
 	/** Kilograms that count as a fully heavy carry. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Carry", meta = (AllowPrivateAccess = "true", ClampMin = "1"))
 	float HeavyMassKg = 20.0f;
@@ -206,6 +227,9 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UMurderAtMidnightInteractableComponent> BodyHold;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UPhysicsHandleComponent> PhysicsHandle;
 
 };
 

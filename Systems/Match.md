@@ -1,5 +1,9 @@
 # Roles, clock, vote, and the hunt
 
+This system is not in the live game. The notes below describe the removed evening.
+
+
+
 The GameMode decides the match. A client can ask. It cannot set a role, complete an agenda, or declare a winner.
 
 One player is the killer. Everyone else is a guest. From four players up, the number of targets is the lobby size minus 3. A two-player or three-player test still has one target. The killer receives the target names in private. Other players do not.

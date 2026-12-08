@@ -14,7 +14,7 @@ Notes for one system at a time live in [Systems/README.md](Systems/README.md). R
 
 Build reusable systems and mechanics that can interact. Prefer a behaviour on the door, the object, the sound, the NPC, or the player over a script that stages one outcome.
 
-Do not add voting, social deduction, killer roles, a hunt, or a rat. That game is archived. Do not remove the existing code for it until the user asks for that cleanup.
+Voting, quests, roles, the evening clock, and the hunt are out of the live game. The kill action remains until it is rebuilt. Do not add those systems back.
 
 The server decides shared world changes: interaction, inventory, physics ownership, doors, and any other fact other players can observe. A client message is a request. Validate it on the server.
 

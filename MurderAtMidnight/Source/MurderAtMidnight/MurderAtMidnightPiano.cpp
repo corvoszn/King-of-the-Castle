@@ -8,7 +8,6 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "MurderAtMidnightCharacter.h"
-#include "MurderAtMidnightGameMode.h"
 #include "MurderAtMidnightPlayerController.h"
 #include "PhysicsEngine/BodySetup.h"
 
@@ -104,11 +103,6 @@ bool AMurderAtMidnightPiano::ServerPressKey(AMurderAtMidnightCharacter* Who, UPr
 	if (Played.Num() > MaxRememberedNotes)
 	{
 		Played.RemoveAt(0, Played.Num() - MaxRememberedNotes);
-	}
-
-	if (AMurderAtMidnightGameMode* MatchMode = GetWorld() ? GetWorld()->GetAuthGameMode<AMurderAtMidnightGameMode>() : nullptr)
-	{
-		MatchMode->NotifyPlayedNotes(Player, Played);
 	}
 
 	OutMessage = FString::Printf(TEXT("Key_%d"), Pitch);

@@ -1,12 +1,12 @@
 # Hold and drop
 
-Picking an object up puts it on a fixed point in front of the camera. Looking and walking move that point, and the object stays there. It does not swing. The player holding it places that point from their own view, so a client walk does not wait on the host's copy of the position. Collision stays on, so it stops against walls and pushes other loose objects.
+Picking an object up grabs it with the character's physics handle. The object stays simulated. The handle target is placed on the camera point on the same tick, with no ease, so the object follows the view. A wall can still stop the body. Looking does not spin it. Right mouse applies yaw and pitch directly around the camera's up and right axes, capped by Rotation Speed on the interactable (degrees per second). The hold starts from the character's Hold Distance and Hold Height. Every object uses that same point.
 
 Letting go leaves it where it is. It does not keep your walking speed. Walking over a dropped key or weapon does not push it through the floor. Those objects do not collide with players. They still collide with the floor, walls, and other loose objects. Doors and cabinets still stop a player.
 
 Weight does not change the hold. It changes how long the pickup takes, and how fast you walk while carrying it. An object with no mass set picks up immediately and does not slow you.
 
-E picks an object up into telekinetic hold, or uses a door or cabinet. It does not throw. A short press of G drops the held object. Holding G, then releasing, throws it. A lighter object leaves faster. A heavier one leaves slower. The slots and the right-hand hold are in [Inventory_and_Holding.md](Inventory_and_Holding.md).
+E picks an object up into telekinetic hold, or uses a door or cabinet. E again, while it is floating and you are not using something else, drops it. Left click throws a floating object. A tap is the short throw. Holding the click, then releasing, is the long throw. A lighter object leaves faster. A heavier one leaves slower. The slots and the right-hand hold are in [Inventory_and_Holding.md](Inventory_and_Holding.md).
 
 The throw speeds and the hold times are on the character, under Throw. Light Throw Speed is 1600. Heavy Throw Speed is 450, reached at Heavy Mass Kg. Min Throw Scale is 0.35, so the shortest throw is about a third of that object's full throw.
 
@@ -23,11 +23,14 @@ Open the mesh asset and use Collision → Auto Convex Collision so the shape fit
 
 PickupVolume is only the look target. Collision Enabled is Query Only. Simulate Physics is off.
 
-On the object's Interactable component, under Hold:
+On the object's Interactable component, under Hold, Bump Force is 20000. Rotation Speed is there too.
 
-- Hold Distance: 80
-- Hold Height: -15
-- Bump Force: 20000
+On BP_FirstPersonCharacter, Class Defaults, under Hold:
+
+- Hold Distance: 55
+- Hold Height: -35
+- Min Hold Distance: 40
+- Max Hold Distance: 180
 
 On BP_FirstPersonCharacter, Class Defaults, under Carry:
 
@@ -46,4 +49,4 @@ The server decides the pickup, the drop, and the throw. Clients ask. A thrown ob
 
 ## Leave this alone unless asked
 
-Do not put simulation back on while the object is in the hand. Do not let a player collision push a dropped key or weapon. Do not store who last held an object on the object.
+The floating hold stays simulated. The right-hand slot still attaches and turns simulation off. Do not let a player collision push a dropped key or weapon. Do not store who last held an object on the object.

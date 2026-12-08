@@ -9,7 +9,7 @@ Read `PROJECT_VISION.md` before changing systems. The seven principles there are
 
 The Unreal project already exists at `MurderAtMidnight/`. Do not create a second project.
 
-Build reusable systems that can interact. Do not add voting, social deduction, killer roles, a hunt, or a rat. Do not remove that existing code until the user asks for the cleanup.
+Build reusable systems that can interact. Voting, quests, roles, the evening clock, and the hunt are out of the live game. The kill action remains until it is rebuilt. Do not add those systems back.
 
 The server decides shared world changes. Client calls are requests.
 

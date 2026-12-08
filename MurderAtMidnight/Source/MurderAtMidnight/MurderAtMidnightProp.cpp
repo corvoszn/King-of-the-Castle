@@ -34,7 +34,7 @@ void AMurderAtMidnightProp::PostNetReceiveLocationAndRotation()
 			return;
 		}
 
-		if (Hold->IsHeldInView() && Holder && Holder->IsLocallyControlled())
+		if (Hold->IsHeldInView() && Holder && Holder->IsLocallyControlled() && !Hold->IsPhysicsHeld())
 		{
 			return;
 		}

@@ -9,7 +9,6 @@
 
 class UInputMappingContext;
 class UMurderAtMidnightLobbyWidget;
-class UMurderAtMidnightPhaseWidget;
 class UUserWidget;
 
 /**
@@ -75,32 +74,17 @@ public:
 	/** Local input. G released. A short press drops. A long press throws. */
 	void RequestReleaseHeld(bool bThrow);
 
+	/** Local input. Left click released while a floating object is held. HoldSeconds is how long the click lasted. */
+	void RequestThrow(float HoldSeconds);
+
 	/** Local input. Left click. Uses the object in the right hand, or punches. */
 	void RequestUseHeld();
 
-	/** Local input. Q. Shows or hides the quest trophy. */
-	void RequestToggleQuest();
-
-	/** Local input. Middle mouse turns the floating object instead of the camera. */
+	/** Local input. Right mouse turns the floating object instead of the camera. Yaw and pitch are raw look deltas. */
 	void RequestRotateHeld(float Yaw, float Pitch);
 
 	/** Local input. Minus and equals change how far a floating object sits. */
 	void RequestAdjustDistance(float Delta);
-
-	/** Local input. Asks the server to call a vote. */
-	void RequestVote();
-
-	/** Local input. Asks the server to skip to the next evening stage. Testing only. */
-	void RequestSkipPhase();
-
-	/** Pins one agenda row by its table name. TestAgenda with no name clears the pin. */
-	UFUNCTION(Exec)
-	void TestAgenda(const FString& RowName = TEXT(""));
-
-	/** Local input. Asks the server to name the living player being looked at. */
-	void RequestCastVote();
-
-	const FString& GetVoteChoice() const { return VoteChoice; }
 
 	const FString& GetLastInteractMessage() const { return LastInteractMessage; }
 
@@ -112,29 +96,9 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "Voice")
 	float VoiceHearDistance = 1200.f;
 
-	bool HasAgenda() const { return !PrivateAgenda.IsEmpty(); }
-	bool IsAgendaComplete() const { return bAgendaComplete; }
-	const FString& GetPrivateAgenda() const { return PrivateAgenda; }
-	const FString& GetPrivateAgendaHint() const { return PrivateAgendaHint; }
-	bool HasRole() const { return bRoleReceived; }
-	bool IsKiller() const { return bIsKiller; }
-	const FString& GetTargetNames() const { return TargetNames; }
-
-	/** This player's agenda, whether it is done, and the current hint. Sent only to this controller. */
-	UFUNCTION(Client, Reliable)
-	void ClientReceiveAgendaState(const FString& AgendaText, bool bInComplete, const FString& Hint);
-
-	/** This player's role. Sent only to this controller. Target names are included for the killer. */
-	UFUNCTION(Client, Reliable)
-	void ClientReceiveRole(bool bInIsKiller, const FString& InTargetNames);
-
 	/** Result of this player's last request. Sent only to this controller. */
 	UFUNCTION(Client, Reliable)
 	void ClientInteractMessage(const FString& Message);
-
-	/** This player's own vote line. Sent only to this controller. */
-	UFUNCTION(Client, Reliable)
-	void ClientReceiveVoteChoice(const FString& Line);
 
 protected:
 
@@ -161,26 +125,17 @@ protected:
 	/** Gameplay initialization */
 	virtual void BeginPlay() override;
 
-	void ShowPhaseWidget();
 	virtual void OnPossess(APawn* InPawn) override;
 
-	/** Widget Blueprint that draws the match text. Empty uses the plain phase widget. */
-	UPROPERTY(EditDefaultsOnly, Category = "UI")
-	TSubclassOf<UMurderAtMidnightPhaseWidget> PhaseWidgetClass;
-
-	/** Widget Blueprint that draws the three slots and the quest box. Empty uses the plain inventory widget. */
+	/** Widget Blueprint that draws the three slots. Empty uses the plain inventory widget. */
 	UPROPERTY(EditDefaultsOnly, Category = "UI")
 	TSubclassOf<class UMurderAtMidnightInventoryWidget> InventoryWidgetClass;
 
 	void ShowInventoryWidget();
 
-	/** Three slots and the quest box. Created for the local player only. */
+	/** Three slots. Created for the local player only. */
 	UPROPERTY()
 	TObjectPtr<class UMurderAtMidnightInventoryWidget> InventoryWidget;
-
-	/** Phase and countdown. Created for the local player only. */
-	UPROPERTY()
-	TObjectPtr<UMurderAtMidnightPhaseWidget> PhaseWidget;
 
 	/** Widget Blueprint for the load screen and the menu. Empty uses the plain lobby widget. */
 	UPROPERTY(EditDefaultsOnly, Category = "UI")
@@ -213,28 +168,19 @@ protected:
 	void ServerRequestReleaseHeld(bool bThrow, FVector ViewAim);
 
 	UFUNCTION(Server, Reliable)
+	void ServerRequestThrow(float HoldSeconds, FVector ViewAim);
+
+	UFUNCTION(Server, Reliable)
 	void ServerRequestUseHeld(FVector ViewStart, FVector ViewAim);
 
-	UFUNCTION(Server, Reliable)
-	void ServerRequestToggleQuest();
-
-	UFUNCTION(Server, Reliable)
-	void ServerRequestRotateHeld(FRotator Delta);
+	UFUNCTION(Server, Unreliable)
+	void ServerRequestRotateHeld(float Yaw, float Pitch);
 
 	UFUNCTION(Server, Reliable)
 	void ServerRequestAdjustDistance(float Delta);
 
 	UFUNCTION(Server, Reliable)
 	void ServerRequestKill(FVector ViewStart, FVector ViewAim);
-
-	UFUNCTION(Server, Reliable)
-	void ServerRequestVote();
-
-	UFUNCTION(Server, Reliable)
-	void ServerRequestSkipPhase();
-
-	UFUNCTION(Server, Reliable)
-	void ServerRequestTestAgenda(const FString& RowName);
 
 	UFUNCTION(Server, Reliable)
 	void ServerRequestStartEvening();
@@ -254,13 +200,6 @@ protected:
 	UFUNCTION(Server, Reliable)
 	void ServerSimulateLeave();
 
-	UFUNCTION(Server, Reliable)
-	void ServerRequestCastVote(FVector ViewStart, FVector ViewAim);
-
-	/** Asks the server to repeat this player's own agenda. The client does not choose the text. */
-	UFUNCTION(Server, Reliable)
-	void ServerRequestPrivateAgenda();
-
 	bool TraceAlongView(const FVector& ViewStart, const FVector& ViewAim, FHitResult& OutHit, float MaxDistance = 400.0f);
 
 	/** A thin trace down the crosshair. Piano keys use this so a neighbouring key does not win. */
@@ -270,27 +209,6 @@ protected:
 
 	/** Not replicated. Filled by ClientInteractMessage. */
 	FString LastInteractMessage;
-
-	/** Not replicated. Filled by ClientReceiveAgendaState. */
-	FString PrivateAgenda;
-
-	/** Not replicated. Filled by ClientReceiveAgendaState. */
-	bool bAgendaComplete = false;
-
-	/** Not replicated. The current step hint, once the server decides it is due. */
-	FString PrivateAgendaHint;
-
-	/** Not replicated. Filled by ClientReceiveRole. */
-	bool bRoleReceived = false;
-
-	/** Not replicated. Filled by ClientReceiveRole. */
-	bool bIsKiller = false;
-
-	/** Not replicated. Killer target names. Filled by ClientReceiveRole. */
-	FString TargetNames;
-
-	/** Not replicated. Filled by ClientReceiveVoteChoice. */
-	FString VoteChoice;
 
 	/** Local only. The last time a rotation request was sent. */
 	double LastRotateSentAt = -1.0;

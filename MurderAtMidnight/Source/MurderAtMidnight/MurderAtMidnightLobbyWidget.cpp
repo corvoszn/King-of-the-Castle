@@ -218,7 +218,7 @@ void UMurderAtMidnightLobbyWidget::RefreshNow()
 	AMurderAtMidnightGameState* MatchState = World ? World->GetGameState<AMurderAtMidnightGameState>() : nullptr;
 	AMurderAtMidnightPlayerController* Controller = Cast<AMurderAtMidnightPlayerController>(GetOwningPlayer());
 
-	if (Instance && MatchState && MatchState->Phase != EMurderAtMidnightPhase::WaitingForPlayers)
+	if (Instance && MatchState && MatchState->bSessionStarted)
 	{
 		Instance->SetAwaitingLobby(false);
 		Instance->SetFrontState(EMurderAtMidnightFrontState::InMatch);

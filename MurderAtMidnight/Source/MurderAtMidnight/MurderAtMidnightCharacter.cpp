@@ -10,7 +10,6 @@
 #include "InputCoreTypes.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "MurderAtMidnight.h"
-#include "MurderAtMidnightGameState.h"
 #include "MurderAtMidnightInteractableComponent.h"
 #include "MurderAtMidnightInventoryComponent.h"
 #include "MurderAtMidnightPlayerController.h"
@@ -37,6 +36,11 @@ AMurderAtMidnightCharacter::AMurderAtMidnightCharacter()
 	FirstPersonCameraComponent->bEnableFirstPersonScale = true;
 	FirstPersonCameraComponent->FirstPersonFieldOfView = 70.0f;
 	FirstPersonCameraComponent->FirstPersonScale = 0.6f;
+
+	PhysicsHandle = CreateDefaultSubobject<UPhysicsHandleComponent>(TEXT("PhysicsHandle"));
+	PhysicsHandle->bSoftLinearConstraint = true;
+	PhysicsHandle->bSoftAngularConstraint = true;
+	PhysicsHandle->bInterpolateTarget = false;
 
 	// configure the character comps
 	GetMesh()->SetOwnerNoSee(true);
@@ -75,23 +79,17 @@ void AMurderAtMidnightCharacter::SetupPlayerInputComponent(UInputComponent* Play
 	}
 
 	PlayerInputComponent->BindKey(EKeys::E, IE_Pressed, this, &AMurderAtMidnightCharacter::UsePressed);
-	PlayerInputComponent->BindKey(EKeys::G, IE_Pressed, this, &AMurderAtMidnightCharacter::DropPressed);
-	PlayerInputComponent->BindKey(EKeys::G, IE_Released, this, &AMurderAtMidnightCharacter::DropReleased);
-	PlayerInputComponent->BindKey(EKeys::K, IE_Pressed, this, &AMurderAtMidnightCharacter::KillPressed);
 	PlayerInputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AMurderAtMidnightCharacter::PrimaryClickPressed);
+	PlayerInputComponent->BindKey(EKeys::LeftMouseButton, IE_Released, this, &AMurderAtMidnightCharacter::PrimaryClickReleased);
 	PlayerInputComponent->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &AMurderAtMidnightCharacter::SecondaryClickPressed);
+	PlayerInputComponent->BindKey(EKeys::RightMouseButton, IE_Released, this, &AMurderAtMidnightCharacter::SecondaryClickReleased);
 	PlayerInputComponent->BindKey(EKeys::One, IE_Pressed, this, &AMurderAtMidnightCharacter::SelectSlotOne);
 	PlayerInputComponent->BindKey(EKeys::Two, IE_Pressed, this, &AMurderAtMidnightCharacter::SelectSlotTwo);
 	PlayerInputComponent->BindKey(EKeys::Three, IE_Pressed, this, &AMurderAtMidnightCharacter::SelectSlotThree);
 	PlayerInputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &AMurderAtMidnightCharacter::CycleSlotUp);
 	PlayerInputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &AMurderAtMidnightCharacter::CycleSlotDown);
-	PlayerInputComponent->BindKey(EKeys::Q, IE_Pressed, this, &AMurderAtMidnightCharacter::QuestPressed);
-	PlayerInputComponent->BindKey(EKeys::MiddleMouseButton, IE_Pressed, this, &AMurderAtMidnightCharacter::RotateHeldPressed);
-	PlayerInputComponent->BindKey(EKeys::MiddleMouseButton, IE_Released, this, &AMurderAtMidnightCharacter::RotateHeldReleased);
 	PlayerInputComponent->BindKey(EKeys::Hyphen, IE_Pressed, this, &AMurderAtMidnightCharacter::DistanceCloser);
 	PlayerInputComponent->BindKey(EKeys::Equals, IE_Pressed, this, &AMurderAtMidnightCharacter::DistanceFarther);
-	PlayerInputComponent->BindKey(EKeys::V, IE_Pressed, this, &AMurderAtMidnightCharacter::VotePressed);
-	PlayerInputComponent->BindKey(EKeys::P, IE_Pressed, this, &AMurderAtMidnightCharacter::SkipPhasePressed);
 }
 
 void AMurderAtMidnightCharacter::BeginPlay()
@@ -202,22 +200,10 @@ void AMurderAtMidnightCharacter::UsePressed()
 
 void AMurderAtMidnightCharacter::DropPressed()
 {
-	DropPressedAt = FPlatformTime::Seconds();
 }
 
 void AMurderAtMidnightCharacter::DropReleased()
 {
-	if (DropPressedAt < 0.0)
-	{
-		return;
-	}
-
-	const bool bThrow = FPlatformTime::Seconds() - DropPressedAt >= ThrowHoldThreshold;
-	DropPressedAt = -1.0;
-	if (AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(GetController()))
-	{
-		MatchController->RequestReleaseHeld(bThrow);
-	}
 }
 
 void AMurderAtMidnightCharacter::SelectSlotOne()
@@ -248,7 +234,15 @@ void AMurderAtMidnightCharacter::CycleSlotUp()
 {
 	if (AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(GetController()))
 	{
-		MatchController->RequestCycleSlot(1);
+		const UMurderAtMidnightInventoryComponent* Slots = GetInventory();
+		if (Slots && Slots->IsHeldTelekinetic())
+		{
+			MatchController->RequestAdjustDistance(15.0f);
+		}
+		else
+		{
+			MatchController->RequestCycleSlot(1);
+		}
 	}
 }
 
@@ -256,15 +250,15 @@ void AMurderAtMidnightCharacter::CycleSlotDown()
 {
 	if (AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(GetController()))
 	{
-		MatchController->RequestCycleSlot(-1);
-	}
-}
-
-void AMurderAtMidnightCharacter::QuestPressed()
-{
-	if (AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(GetController()))
-	{
-		MatchController->RequestToggleQuest();
+		const UMurderAtMidnightInventoryComponent* Slots = GetInventory();
+		if (Slots && Slots->IsHeldTelekinetic())
+		{
+			MatchController->RequestAdjustDistance(-15.0f);
+		}
+		else
+		{
+			MatchController->RequestCycleSlot(-1);
+		}
 	}
 }
 
@@ -314,52 +308,53 @@ void AMurderAtMidnightCharacter::ToggleZoom()
 	Camera->FirstPersonFieldOfView = Next;
 }
 
-void AMurderAtMidnightCharacter::KillPressed()
+void AMurderAtMidnightCharacter::PrimaryClickPressed()
 {
+	const UMurderAtMidnightInventoryComponent* Slots = GetInventory();
+	const UMurderAtMidnightInteractableComponent* Held = Slots ? Slots->GetHeld() : nullptr;
+	if (Slots && Slots->IsHeldTelekinetic() && Held && Held->CanThrow())
+	{
+		bThrowClickHeld = true;
+		ThrowPressedAt = FPlatformTime::Seconds();
+		return;
+	}
+
+	bThrowClickHeld = false;
 	if (AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(GetController()))
 	{
-		const AMurderAtMidnightGameState* MatchState = GetWorld() ? GetWorld()->GetGameState<AMurderAtMidnightGameState>() : nullptr;
-		if (MatchState && MatchState->bVoteOpen)
-		{
-			MatchController->RequestCastVote();
-		}
+		MatchController->RequestUseHeld();
 	}
 }
 
-void AMurderAtMidnightCharacter::PrimaryClickPressed()
+void AMurderAtMidnightCharacter::PrimaryClickReleased()
 {
+	if (!bThrowClickHeld || ThrowPressedAt < 0.0)
+	{
+		bThrowClickHeld = false;
+		return;
+	}
+
+	const float HeldSeconds = static_cast<float>(FPlatformTime::Seconds() - ThrowPressedAt);
+	bThrowClickHeld = false;
+	ThrowPressedAt = -1.0;
 	if (AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(GetController()))
 	{
-		const AMurderAtMidnightGameState* MatchState = GetWorld() ? GetWorld()->GetGameState<AMurderAtMidnightGameState>() : nullptr;
-		if (MatchState && MatchState->bVoteOpen)
-		{
-			MatchController->RequestCastVote();
-			return;
-		}
-
-		MatchController->RequestUseHeld();
+		MatchController->RequestThrow(HeldSeconds);
 	}
 }
 
 void AMurderAtMidnightCharacter::SecondaryClickPressed()
 {
-	ToggleZoom();
-}
-
-void AMurderAtMidnightCharacter::VotePressed()
-{
-	if (AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(GetController()))
+	const UMurderAtMidnightInventoryComponent* Slots = GetInventory();
+	if (Slots && Slots->IsHeldTelekinetic())
 	{
-		MatchController->RequestVote();
+		bTurningHeldObject = true;
 	}
 }
 
-void AMurderAtMidnightCharacter::SkipPhasePressed()
+void AMurderAtMidnightCharacter::SecondaryClickReleased()
 {
-	if (AMurderAtMidnightPlayerController* MatchController = Cast<AMurderAtMidnightPlayerController>(GetController()))
-	{
-		MatchController->RequestSkipPhase();
-	}
+	bTurningHeldObject = false;
 }
 
 float AMurderAtMidnightCharacter::GetPickupDelay(float MassKg) const
